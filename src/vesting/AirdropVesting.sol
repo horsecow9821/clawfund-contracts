@@ -103,7 +103,7 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
             instantAmount: instantAmount,
             votingAmount: votingAmount,
             activeAmount: activeAmount,
-            released: 0,
+            released: instantAmount,
             claimed: 0,
             voteCount: 0,
             activeDayCount: 0,
@@ -130,6 +130,7 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         amount = released - alloc.claimed;
         if (amount == 0) revert NothingToClaim();
 
+        alloc.released = released;
         alloc.claimed = released;
 
         emit TokensClaimed(msg.sender, amount);
@@ -275,9 +276,12 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
 
     /// @notice Get the full allocation details for an account
     /// @param recipient The account to query
-    /// @return The AirdropAllocation struct
-    function getAllocation(address recipient) external view returns (AirdropAllocation memory) {
-        return _allocations[recipient];
+    /// @return alloc The AirdropAllocation struct (with live-computed released value)
+    function getAllocation(address recipient) external view returns (AirdropAllocation memory alloc) {
+        alloc = _allocations[recipient];
+        if (alloc.totalAmount > 0) {
+            alloc.released = _computeReleased(_allocations[recipient]);
+        }
     }
 
     /// @notice Get tier information
