@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test, console} from "forge-std/Test.sol";
+import {OPCToken} from "../../src/token/OPCToken.sol";
+import {Constants} from "../../src/libraries/Constants.sol";
+
+contract OPCTokenTest is Test {
+    OPCToken public token;
+    address public deployer;
+    address public alice;
+    address public bob;
+    address public burnManager;
+    address public airdropVesting;
+
+    function setUp() public {
+        deployer = address(this);
+        alice = makeAddr("alice");
+        bob = makeAddr("bob");
+        burnManager = makeAddr("burnManager");
+        airdropVesting = makeAddr("airdropVesting");
+        token = new OPCToken();
+    }
+
+    // === Initialization ===
+
+    function test_name() public view {
+        assertEq(token.name(), "OpenClaw");
+    }
+
+    function test_symbol() public view {
+        assertEq(token.symbol(), "OPC");
+    }
+
+    function test_decimals() public view {
+        assertEq(token.decimals(), 18);
+    }
+
+    function test_initialSupplyIsZero() public view {
+        assertEq(token.totalSupply(), 0);
+    }
+
+    // === Distribution ===
+
+    function test_distributeTo_mintsCorrectAmounts() public {
+        (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
+        token.distributeTo(recipients, amounts);
+
+        assertEq(token.totalSupply(), Constants.TOTAL_SUPPLY);
+        assertEq(token.balanceOf(recipients[0]), amounts[0]);
+        assertEq(token.balanceOf(recipients[1]), amounts[1]);
+    }
+
+    function test_distributeTo_setsMintingFinished() public {
+        (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
+        token.distributeTo(recipients, amounts);
+
+        // Second call should revert
+        vm.expectRevert(OPCToken.MintingAlreadyFinished.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_revertsTotalMismatch() public {
+        address[] memory recipients = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        recipients[0] = alice;
+        amounts[0] = 1 ether; // Not TOTAL_SUPPLY
+
+        vm.expectRevert(OPCToken.TotalSupplyMismatch.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_revertsArrayMismatch() public {
+        address[] memory recipients = new address[](2);
+        uint256[] memory amounts = new uint256[](1);
+        recipients[0] = alice;
+        recipients[1] = bob;
+        amounts[0] = Constants.TOTAL_SUPPLY;
+
+        vm.expectRevert(OPCToken.ArrayLengthMismatch.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_revertsZeroAddress() public {
+        address[] memory recipients = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        recipients[0] = address(0);
+        amounts[0] = Constants.TOTAL_SUPPLY;
+
+        vm.expectRevert(OPCToken.InvalidRecipient.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_revertsZeroAmount() public {
+        address[] memory recipients = new address[](2);
+        uint256[] memory amounts = new uint256[](2);
+        recipients[0] = alice;
+        recipients[1] = bob;
+        amounts[0] = 0;
+        amounts[1] = Constants.TOTAL_SUPPLY;
+
+        vm.expectRevert(OPCToken.InvalidAmount.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_emitsEvent() public {
+        (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
+        vm.expectEmit(true, true, true, true);
+        emit OPCToken.DistributionCompleted(recipients.length, Constants.TOTAL_SUPPLY);
+        token.distributeTo(recipients, amounts);
+    }
+
+    function test_distributeTo_revertsNonDeployer() public {
+        (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
+        vm.prank(alice);
+        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        token.distributeTo(recipients, amounts);
+    }
+
+    // === Burn ===
+
+    function test_burn_sendsToDeadAddress() public {
+        _distribute();
+        uint256 burnAmount = 1000 * 1e18;
+
+        vm.prank(alice);
+        token.burn(burnAmount);
+
+        assertEq(token.balanceOf(Constants.BURN_ADDRESS), burnAmount);
+        assertEq(token.totalBurned(), burnAmount);
+    }
+
+    function test_burn_updatesCirculatingSupply() public {
+        _distribute();
+        uint256 burnAmount = 1000 * 1e18;
+
+        vm.prank(alice);
+        token.burn(burnAmount);
+
+        assertEq(token.circulatingSupply(), Constants.TOTAL_SUPPLY - burnAmount);
+    }
+
+    function test_burn_emitsEvent() public {
+        _distribute();
+        uint256 burnAmount = 1000 * 1e18;
+
+        vm.prank(alice);
+        vm.expectEmit(true, true, true, true);
+        emit OPCToken.TokensBurned(alice, burnAmount);
+        token.burn(burnAmount);
+    }
+
+    function test_burnFrom_onlyBurnManager() public {
+        _distribute();
+        token.setBurnManager(burnManager);
+
+        vm.prank(alice);
+        token.approve(burnManager, 1000 * 1e18);
+
+        vm.prank(burnManager);
+        token.burnFrom(alice, 1000 * 1e18);
+        assertEq(token.totalBurned(), 1000 * 1e18);
+    }
+
+    function test_burnFrom_revertsIfNotBurnManager() public {
+        _distribute();
+        token.setBurnManager(burnManager);
+
+        vm.prank(bob);
+        vm.expectRevert(OPCToken.OnlyBurnManager.selector);
+        token.burnFrom(alice, 1000 * 1e18);
+    }
+
+    // === Lock / Unlock ===
+
+    function test_lock_reducesTransferableBalance() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        vm.prank(airdropVesting);
+        token.lock(alice, 500 * 1e18, block.timestamp + 365 days);
+
+        assertEq(token.lockedBalanceOf(alice), 500 * 1e18);
+
+        // Transfer more than unlocked should revert
+        uint256 aliceBalance = token.balanceOf(alice);
+        uint256 available = aliceBalance - 500 * 1e18;
+
+        vm.prank(alice);
+        vm.expectRevert(OPCToken.InsufficientUnlockedBalance.selector);
+        token.transfer(bob, available + 1);
+    }
+
+    function test_unlock_releasesMaturedLock() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        vm.prank(airdropVesting);
+        token.lock(alice, 500 * 1e18, block.timestamp + 100);
+
+        vm.warp(block.timestamp + 101);
+        token.unlock(alice, 0);
+
+        assertEq(token.lockedBalanceOf(alice), 0);
+    }
+
+    function test_unlock_revertsIfNotMatured() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        vm.prank(airdropVesting);
+        token.lock(alice, 500 * 1e18, block.timestamp + 100);
+
+        vm.expectRevert(OPCToken.LockNotMatured.selector);
+        token.unlock(alice, 0);
+    }
+
+    function test_lock_revertsIfNotAirdropVesting() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        vm.prank(bob);
+        vm.expectRevert(OPCToken.OnlyAirdropVesting.selector);
+        token.lock(alice, 500 * 1e18, block.timestamp + 100);
+    }
+
+    // === Config ===
+
+    function test_setBurnManager_onlyOnce() public {
+        token.setBurnManager(burnManager);
+
+        vm.expectRevert(OPCToken.BurnManagerAlreadySet.selector);
+        token.setBurnManager(makeAddr("other"));
+    }
+
+    function test_setAirdropVesting_onlyOnce() public {
+        token.setAirdropVesting(airdropVesting);
+
+        vm.expectRevert(OPCToken.AirdropVestingAlreadySet.selector);
+        token.setAirdropVesting(makeAddr("other"));
+    }
+
+    function test_setBurnManager_revertsZeroAddress() public {
+        vm.expectRevert(OPCToken.ZeroAddress.selector);
+        token.setBurnManager(address(0));
+    }
+
+    function test_setAirdropVesting_revertsZeroAddress() public {
+        vm.expectRevert(OPCToken.ZeroAddress.selector);
+        token.setAirdropVesting(address(0));
+    }
+
+    function test_setBurnManager_revertsNonDeployer() public {
+        vm.prank(alice);
+        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        token.setBurnManager(burnManager);
+    }
+
+    function test_setAirdropVesting_revertsNonDeployer() public {
+        vm.prank(alice);
+        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        token.setAirdropVesting(airdropVesting);
+    }
+
+    // === Transfer Restrictions ===
+
+    function test_transfer_succeedsWithNoRestrictions() public {
+        _distribute();
+        uint256 amount = 100 * 1e18;
+        uint256 bobBefore = token.balanceOf(bob);
+
+        vm.prank(alice);
+        token.transfer(bob, amount);
+
+        assertEq(token.balanceOf(bob), bobBefore + amount);
+    }
+
+    function test_transfer_allowedToDeadAddressWithLocks() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        // Lock ALL of alice's balance
+        uint256 aliceBalance = token.balanceOf(alice);
+        vm.prank(airdropVesting);
+        token.lock(alice, aliceBalance, block.timestamp + 365 days);
+
+        // Burning (sending to dead address) should still work even with all tokens locked
+        // The lock restriction only applies to regular transfers, not burns
+        vm.prank(alice);
+        token.burn(100 * 1e18);
+    }
+
+    // === View Functions ===
+
+    function test_getLocks_returnsCorrectData() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        uint256 unlockTime = block.timestamp + 100;
+        vm.prank(airdropVesting);
+        token.lock(alice, 500 * 1e18, unlockTime);
+
+        OPCToken.LockInfo[] memory locks = token.getLocks(alice);
+        assertEq(locks.length, 1);
+        assertEq(locks[0].amount, 500 * 1e18);
+        assertEq(locks[0].unlockTime, unlockTime);
+    }
+
+    function test_unlockedBalanceOf() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        uint256 aliceBalance = token.balanceOf(alice);
+        vm.prank(airdropVesting);
+        token.lock(alice, 500 * 1e18, block.timestamp + 100);
+
+        assertEq(token.unlockedBalanceOf(alice), aliceBalance - 500 * 1e18);
+    }
+
+    // === Helpers ===
+
+    function _buildDistribution()
+        internal
+        view
+        returns (address[] memory recipients, uint256[] memory amounts)
+    {
+        recipients = new address[](2);
+        amounts = new uint256[](2);
+        recipients[0] = alice;
+        recipients[1] = bob;
+        amounts[0] = 600_000_000 * 1e18;
+        amounts[1] = 400_000_000 * 1e18;
+    }
+
+    function _distribute() internal {
+        (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
+        token.distributeTo(recipients, amounts);
+    }
+}
