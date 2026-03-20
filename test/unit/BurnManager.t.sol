@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {OPCToken} from "../../src/token/OPCToken.sol";
+import {BurnManager} from "../../src/burn/BurnManager.sol";
+import {IBurnManager} from "../../src/interfaces/IBurnManager.sol";
+import {Constants} from "../../src/libraries/Constants.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+
+contract BurnManagerTest is Test {
+    OPCToken public token;
+    BurnManager public burnManager;
+    address public alice;
+    address public governance;
+
+    function setUp() public {
+        alice = makeAddr("alice");
+        governance = makeAddr("governance");
+
+        token = new OPCToken();
+
+        // Deploy BurnManager via UUPS proxy
+        BurnManager impl = new BurnManager();
+        bytes memory initData = abi.encodeCall(BurnManager.initialize, (address(token)));
+        ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
+        burnManager = BurnManager(address(proxy));
+
+        // Set BurnManager in OPCToken
+        token.setBurnManager(address(burnManager));
+
+        // Distribute all tokens to alice
+        address[] memory recipients = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        recipients[0] = alice;
+        amounts[0] = Constants.TOTAL_SUPPLY;
+        token.distributeTo(recipients, amounts);
+    }
+
+    // === Tier Rate Tests ===
+
+    function test_getCurrentBurnRate_tier0() public view {
+        // Circulating = 1B > 900M -> 10%
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_0);
+    }
+
+    function test_getCurrentBurnRate_tier1() public {
+        // Burn to get below 900M
+        _burnDirectly(200_000_000 * 1e18); // circ = 800M
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_1);
+    }
+
+    function test_getCurrentBurnRate_tier2() public {
+        _burnDirectly(400_000_000 * 1e18); // circ = 600M
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_2);
+    }
+
+    function test_getCurrentBurnRate_tier3() public {
+        _burnDirectly(600_000_000 * 1e18); // circ = 400M
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_3);
+    }
+
+    function test_getCurrentBurnRate_tier4() public {
+        _burnDirectly(900_000_000 * 1e18); // circ = 100M
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_4);
+    }
+
+    // === burnFee Tests ===
+
+    function test_burnFee_correctBurnAndRemaining() public {
+        uint256 feeAmount = 1000 * 1e18;
+        // Tier 0: 10% burn rate
+        uint256 expectedBurn = feeAmount * 1000 / 10_000; // 100 OPC
+        uint256 expectedRemaining = feeAmount - expectedBurn; // 900 OPC
+
+        // Alice approves BurnManager to spend from her via OPCToken
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        uint256 remaining = burnManager.burnFee(alice, feeAmount);
+
+        assertEq(remaining, expectedRemaining);
+        assertEq(burnManager.totalBurned(), expectedBurn);
+        assertEq(token.totalBurned(), expectedBurn);
+    }
+
+    function test_burnFee_emitsEvent() public {
+        uint256 feeAmount = 1000 * 1e18;
+        uint256 burnAmount = feeAmount * 1000 / 10_000;
+
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        vm.expectEmit(true, true, true, true);
+        emit BurnManager.FeeBurned(alice, feeAmount, burnAmount, 1000);
+        burnManager.burnFee(alice, feeAmount);
+    }
+
+    function test_burnFee_revertsZeroAmount() public {
+        vm.expectRevert(BurnManager.ZeroAmount.selector);
+        burnManager.burnFee(alice, 0);
+    }
+
+    // === Governance Tests ===
+
+    function test_setGovernance_works() public {
+        burnManager.setGovernance(governance);
+        assertEq(burnManager.governance(), governance);
+    }
+
+    function test_setGovernance_revertsNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert();
+        burnManager.setGovernance(governance);
+    }
+
+    function test_setGovernance_revertsZeroAddress() public {
+        vm.expectRevert(BurnManager.ZeroAddress.selector);
+        burnManager.setGovernance(address(0));
+    }
+
+    function test_updateThresholds_onlyGovernance() public {
+        burnManager.setGovernance(governance);
+        uint256[5] memory thresholds = [uint256(900e24), 700e24, 500e24, 200e24, 0];
+        uint256[5] memory rates = [uint256(800), 400, 150, 80, 10];
+
+        vm.prank(alice);
+        vm.expectRevert(BurnManager.NotGovernance.selector);
+        burnManager.updateThresholds(thresholds, rates);
+
+        vm.prank(governance);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    function test_updateThresholds_rejectsRateBelowMinimum() public {
+        burnManager.setGovernance(governance);
+        uint256[5] memory thresholds = [uint256(900e24), 700e24, 500e24, 200e24, 0];
+        uint256[5] memory rates = [uint256(800), 400, 150, 80, 5]; // 5 < MIN_BURN_RATE(10)
+
+        vm.prank(governance);
+        vm.expectRevert(BurnManager.InvalidRates.selector);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    // === UUPS Tests ===
+
+    function test_initialize_revertsOnDoubleInit() public {
+        vm.expectRevert();
+        burnManager.initialize(address(token));
+    }
+
+    function test_getTiers_returnsCorrectDefaults() public view {
+        IBurnManager.BurnTier[5] memory tiers = burnManager.getTiers();
+        assertEq(tiers[0].threshold, Constants.BURN_TIER_0_THRESHOLD);
+        assertEq(tiers[0].rate, Constants.BURN_RATE_TIER_0);
+        assertEq(tiers[4].threshold, 0);
+        assertEq(tiers[4].rate, Constants.BURN_RATE_TIER_4);
+    }
+
+    // === Helpers ===
+
+    function _burnDirectly(uint256 amount) internal {
+        vm.prank(alice);
+        token.burn(amount);
+    }
+}
