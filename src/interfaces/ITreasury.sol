@@ -62,6 +62,7 @@ interface ITreasury {
     function currentYearSpent() external view returns (uint256);
     function currentYearBudget() external view returns (uint256);
     function yearStartTime() external view returns (uint256);
+    function signers(uint256 index) external view returns (address);
     function signerCount() external view returns (uint256);
     function threshold() external view returns (uint256);
     function isSigner(address account) external view returns (bool);

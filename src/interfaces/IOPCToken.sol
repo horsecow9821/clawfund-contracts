@@ -44,6 +44,8 @@ interface IOPCToken is IERC20 {
     function lockedBalanceOf(address account) external view returns (uint256);
     function unlockedBalanceOf(address account) external view returns (uint256);
     function getLocks(address account) external view returns (LockInfo[] memory);
+    function burnManager() external view returns (address);
+    function airdropVesting() external view returns (address);
 
     // ============ Functions ============
     function distributeTo(address[] calldata recipients, uint256[] calldata amounts) external;
