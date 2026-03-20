@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {OPCToken} from "../../src/token/OPCToken.sol";
+import {Treasury} from "../../src/treasury/Treasury.sol";
+import {ITreasury} from "../../src/interfaces/ITreasury.sol";
+import {FundIsolation} from "../../src/isolation/FundIsolation.sol";
+import {Constants} from "../../src/libraries/Constants.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+
+contract TreasuryTest is Test {
+    OPCToken public token;
+    FundIsolation public fundIsolation;
+    Treasury public treasury;
+    address public signer1;
+    address public signer2;
+    address public signer3;
+    address public alice;
+
+    bytes32 constant TREASURY_POOL_ID = keccak256("M1_Treasury");
+
+    function setUp() public {
+        signer1 = makeAddr("signer1");
+        signer2 = makeAddr("signer2");
+        signer3 = makeAddr("signer3");
+        alice = makeAddr("alice");
+
+        token = new OPCToken();
+
+        // Deploy FundIsolation via UUPS proxy
+        FundIsolation fiImpl = new FundIsolation();
+        ERC1967Proxy fiProxy = new ERC1967Proxy(
+            address(fiImpl), abi.encodeCall(FundIsolation.initialize, (address(token), address(this), 48 hours))
+        );
+        fundIsolation = FundIsolation(address(fiProxy));
+
+        // Deploy Treasury via UUPS proxy
+        address[] memory signers = new address[](3);
+        signers[0] = signer1;
+        signers[1] = signer2;
+        signers[2] = signer3;
+
+        Treasury treasuryImpl = new Treasury();
+        ERC1967Proxy treasuryProxy = new ERC1967Proxy(
+            address(treasuryImpl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), signers, 2))
+        );
+        treasury = Treasury(address(treasuryProxy));
+
+        // Distribute tokens
+        address[] memory recipients = new address[](1);
+        uint256[] memory amounts = new uint256[](1);
+        recipients[0] = address(this);
+        amounts[0] = Constants.TOTAL_SUPPLY;
+        token.distributeTo(recipients, amounts);
+
+        // Register Treasury pool in FundIsolation with treasury as manager
+        fundIsolation.registerPool(TREASURY_POOL_ID, "M1_Treasury", address(treasury));
+
+        // Deposit tokens into Treasury pool
+        token.approve(address(fundIsolation), Constants.TREASURY_ALLOCATION);
+        fundIsolation.deposit(TREASURY_POOL_ID, Constants.TREASURY_ALLOCATION);
+    }
+
+    // ============ Initialize Tests ============
+
+    function test_initialize_setsState() public view {
+        assertEq(treasury.token(), address(token));
+        assertEq(treasury.fundIsolation(), address(fundIsolation));
+        assertEq(treasury.totalAllocation(), Constants.TREASURY_ALLOCATION);
+        assertEq(treasury.threshold(), 2);
+        assertEq(treasury.signerCount(), 3);
+        assertTrue(treasury.isSigner(signer1));
+        assertTrue(treasury.isSigner(signer2));
+        assertTrue(treasury.isSigner(signer3));
+        assertEq(treasury.signers(0), signer1);
+        assertEq(treasury.signers(1), signer2);
+        assertEq(treasury.signers(2), signer3);
+
+        // Year budget = 300M * 5% = 15M OPC
+        uint256 expectedBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        assertEq(treasury.currentYearBudget(), expectedBudget);
+        assertEq(treasury.currentYearSpent(), 0);
+    }
+
+    function test_initialize_revertsOnDoubleInit() public {
+        address[] memory signers = new address[](2);
+        signers[0] = signer1;
+        signers[1] = signer2;
+
+        vm.expectRevert();
+        treasury.initialize(address(token), address(fundIsolation), signers, 2);
+    }
+
+    // ============ proposeSpending Tests ============
+
+    function test_proposeSpending_createsProposal() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant for dev team");
+
+        assertEq(proposalId, 0);
+        assertEq(treasury.proposalCount(), 1);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+        assertEq(proposal.recipient, alice);
+        assertEq(proposal.amount, amount);
+        assertEq(keccak256(bytes(proposal.purpose)), keccak256(bytes("Grant for dev team")));
+        assertEq(proposal.executeAfter, block.timestamp + 48 hours);
+        assertEq(proposal.expiresAt, block.timestamp + 48 hours + 72 hours);
+        assertEq(uint8(proposal.status), uint8(ITreasury.ProposalStatus.Pending));
+        // Proposer is automatically a signer
+        assertEq(proposal.signatures.length, 1);
+        assertEq(proposal.signatures[0], signer1);
+    }
+
+    function test_proposeSpending_revertsNonSigner() public {
+        vm.prank(alice);
+        vm.expectRevert(ITreasury.NotSigner.selector);
+        treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+    }
+
+    function test_proposeSpending_revertsZeroAddress() public {
+        vm.prank(signer1);
+        vm.expectRevert(ITreasury.ZeroAddress.selector);
+        treasury.proposeSpending(address(0), 1_000_000 * 1e18, "Grant");
+    }
+
+    function test_proposeSpending_revertsZeroAmount() public {
+        vm.prank(signer1);
+        vm.expectRevert(ITreasury.ZeroAmount.selector);
+        treasury.proposeSpending(alice, 0, "Grant");
+    }
+
+    // ============ signProposal Tests ============
+
+    function test_signProposal_addsSignature() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+        assertEq(proposal.signatures.length, 2);
+        assertEq(proposal.signatures[1], signer2);
+    }
+
+    function test_signProposal_revertsAlreadySigned() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        // signer1 already signed (proposer), try again
+        vm.prank(signer1);
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.AlreadySigned.selector, signer1));
+        treasury.signProposal(proposalId);
+    }
+
+    function test_signProposal_revertsNonSigner() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(alice);
+        vm.expectRevert(ITreasury.NotSigner.selector);
+        treasury.signProposal(proposalId);
+    }
+
+    function test_signProposal_revertsExecutedProposal() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+
+        vm.prank(signer3);
+        vm.expectRevert(ITreasury.ProposalAlreadyExecuted.selector);
+        treasury.signProposal(proposalId);
+    }
+
+    function test_signProposal_revertsCancelledProposal() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(signer2);
+        treasury.cancelSpending(proposalId);
+
+        vm.prank(signer3);
+        vm.expectRevert(ITreasury.ProposalCancelled.selector);
+        treasury.signProposal(proposalId);
+    }
+
+    // ============ executeSpending Tests ============
+
+    function test_executeSpending_sendsTokens() public {
+        uint256 amount = 1_000_000 * 1e18;
+        uint256 aliceBalBefore = token.balanceOf(alice);
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant for dev team");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // Advance past timelock
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        treasury.executeSpending(proposalId);
+
+        assertEq(token.balanceOf(alice), aliceBalBefore + amount);
+        assertEq(treasury.currentYearSpent(), amount);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+        assertEq(uint8(proposal.status), uint8(ITreasury.ProposalStatus.Executed));
+    }
+
+    function test_executeSpending_revertsIfBelowThreshold() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        // Only 1 signature (proposer), threshold is 2
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.NotEnoughSignatures.selector, 2, 1));
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_revertsIfTimelockNotElapsed() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // Don't advance time
+        uint256 executeAfter = block.timestamp + 48 hours;
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.ProposalNotReady.selector, executeAfter));
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_revertsIfExpired() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // Advance past execution window
+        uint256 expiresAt = block.timestamp + 48 hours + 72 hours;
+        vm.warp(expiresAt + 1);
+
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.ProposalExpired.selector, expiresAt));
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_revertsIfExceedsAnnualBudget() public {
+        // Year budget = 300M * 5% = 15M OPC
+        uint256 yearBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        uint256 overAmount = yearBudget + 1;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, overAmount, "Too much");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.AnnualBudgetExceeded.selector, yearBudget, overAmount));
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_revertsIfAlreadyExecuted() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+
+        vm.expectRevert(ITreasury.ProposalAlreadyExecuted.selector);
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_revertsCancelledProposal() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // Cancel
+        vm.prank(signer1);
+        treasury.cancelSpending(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        vm.expectRevert(ITreasury.ProposalCancelled.selector);
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_executeSpending_tracksCumulativeSpending() public {
+        uint256 amount1 = 5_000_000 * 1e18;
+        uint256 amount2 = 3_000_000 * 1e18;
+
+        // Proposal 1
+        vm.prank(signer1);
+        uint256 id1 = treasury.proposeSpending(alice, amount1, "Grant 1");
+        vm.prank(signer2);
+        treasury.signProposal(id1);
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(id1);
+
+        assertEq(treasury.currentYearSpent(), amount1);
+
+        // Proposal 2
+        vm.prank(signer1);
+        uint256 id2 = treasury.proposeSpending(alice, amount2, "Grant 2");
+        vm.prank(signer2);
+        treasury.signProposal(id2);
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(id2);
+
+        assertEq(treasury.currentYearSpent(), amount1 + amount2);
+    }
+
+    // ============ cancelSpending Tests ============
+
+    function test_cancelSpending_cancelsProposal() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(signer2);
+        treasury.cancelSpending(proposalId);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+        assertEq(uint8(proposal.status), uint8(ITreasury.ProposalStatus.Cancelled));
+    }
+
+    function test_cancelSpending_revertsNonSigner() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(alice);
+        vm.expectRevert(ITreasury.NotSigner.selector);
+        treasury.cancelSpending(proposalId);
+    }
+
+    function test_cancelSpending_revertsAlreadyExecuted() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+
+        vm.prank(signer1);
+        vm.expectRevert(ITreasury.ProposalAlreadyExecuted.selector);
+        treasury.cancelSpending(proposalId);
+    }
+
+    function test_cancelSpending_revertsAlreadyCancelled() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(signer1);
+        treasury.cancelSpending(proposalId);
+
+        vm.prank(signer2);
+        vm.expectRevert(ITreasury.ProposalCancelled.selector);
+        treasury.cancelSpending(proposalId);
+    }
+
+    // ============ Annual Budget Tests ============
+
+    function test_annualBudget_resetsAfterYear() public {
+        uint256 yearBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+
+        // Spend some of the budget
+        uint256 amount = 5_000_000 * 1e18;
+        vm.prank(signer1);
+        uint256 id = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(id);
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(id);
+
+        assertEq(treasury.currentYearSpent(), amount);
+
+        // Advance 1 year
+        vm.warp(treasury.yearStartTime() + 365 days);
+
+        treasury.resetAnnualBudget();
+
+        assertEq(treasury.currentYearSpent(), 0);
+        // New budget based on remaining pool balance
+        uint256 remainingBalance = Constants.TREASURY_ALLOCATION - amount;
+        uint256 expectedNewBudget = remainingBalance * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        assertEq(treasury.currentYearBudget(), expectedNewBudget);
+    }
+
+    function test_annualBudget_revertsBeforeYearEnd() public {
+        // resetAnnualBudget should revert or be a no-op before a year has passed
+        // Since the year hasn't elapsed, it should revert
+        vm.warp(block.timestamp + 364 days);
+        vm.expectRevert(); // Year not elapsed
+        treasury.resetAnnualBudget();
+    }
+
+    // ============ Signer Management Tests ============
+
+    function test_addSigner_works() public {
+        address newSigner = makeAddr("newSigner");
+
+        treasury.addSigner(newSigner);
+
+        assertTrue(treasury.isSigner(newSigner));
+        assertEq(treasury.signerCount(), 4);
+        assertEq(treasury.signers(3), newSigner);
+    }
+
+    function test_addSigner_revertsNonOwner() public {
+        address newSigner = makeAddr("newSigner");
+
+        vm.prank(signer1);
+        vm.expectRevert();
+        treasury.addSigner(newSigner);
+    }
+
+    function test_addSigner_revertsZeroAddress() public {
+        vm.expectRevert(ITreasury.ZeroAddress.selector);
+        treasury.addSigner(address(0));
+    }
+
+    function test_addSigner_revertsDuplicate() public {
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.SignerAlreadyExists.selector, signer1));
+        treasury.addSigner(signer1);
+    }
+
+    function test_removeSigner_works() public {
+        treasury.removeSigner(signer3);
+
+        assertFalse(treasury.isSigner(signer3));
+        assertEq(treasury.signerCount(), 2);
+    }
+
+    function test_removeSigner_revertsNonOwner() public {
+        vm.prank(signer1);
+        vm.expectRevert();
+        treasury.removeSigner(signer3);
+    }
+
+    function test_removeSigner_revertsMinimumSigners() public {
+        // Remove one signer -> 2 remain. Remove another -> should revert (minimum 2)
+        treasury.removeSigner(signer3);
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.MinimumSignersRequired.selector, 2));
+        treasury.removeSigner(signer2);
+    }
+
+    function test_removeSigner_revertsIfThresholdInvalid() public {
+        // With threshold=2 and 3 signers, removing one signer leaves 2 signers, threshold=2 is still valid.
+        // But let's set threshold=3 first, then removing one should fail
+        treasury.updateThreshold(3);
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 3, 2));
+        treasury.removeSigner(signer3);
+    }
+
+    function test_removeSigner_revertsSignerNotFound() public {
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.SignerNotFound.selector, alice));
+        treasury.removeSigner(alice);
+    }
+
+    function test_updateThreshold_works() public {
+        treasury.updateThreshold(3);
+        assertEq(treasury.threshold(), 3);
+    }
+
+    function test_updateThreshold_revertsNonOwner() public {
+        vm.prank(signer1);
+        vm.expectRevert();
+        treasury.updateThreshold(3);
+    }
+
+    function test_updateThreshold_revertsInvalid() public {
+        // threshold 0
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 0, 3));
+        treasury.updateThreshold(0);
+
+        // threshold > signerCount
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 4, 3));
+        treasury.updateThreshold(4);
+    }
+
+    // ============ View Functions Tests ============
+
+    function test_constants() public view {
+        assertEq(treasury.MAX_ANNUAL_RELEASE_RATE(), Constants.MAX_ANNUAL_RELEASE_RATE);
+        assertEq(treasury.RATE_DENOMINATOR(), 10_000);
+        assertEq(treasury.TIMELOCK(), 48 hours);
+        assertEq(treasury.EXECUTION_WINDOW(), 72 hours);
+    }
+
+    function test_proposalCount_increments() public {
+        assertEq(treasury.proposalCount(), 0);
+
+        vm.prank(signer1);
+        treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant 1");
+        assertEq(treasury.proposalCount(), 1);
+
+        vm.prank(signer2);
+        treasury.proposeSpending(alice, 2_000_000 * 1e18, "Grant 2");
+        assertEq(treasury.proposalCount(), 2);
+    }
+
+    // ============ Events Tests ============
+
+    function test_proposeSpending_emitsEvent() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        vm.expectEmit(true, true, false, true);
+        emit ITreasury.SpendingProposed(0, alice, amount, "Grant", block.timestamp + 48 hours);
+        treasury.proposeSpending(alice, amount, "Grant");
+    }
+
+    function test_executeSpending_emitsEvent() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        vm.expectEmit(true, false, false, false);
+        emit ITreasury.SpendingExecuted(proposalId);
+        treasury.executeSpending(proposalId);
+    }
+
+    function test_cancelSpending_emitsEvent() public {
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, 1_000_000 * 1e18, "Grant");
+
+        vm.prank(signer2);
+        vm.expectEmit(true, false, false, false);
+        emit ITreasury.SpendingCancelled(proposalId);
+        treasury.cancelSpending(proposalId);
+    }
+
+    function test_addSigner_emitsEvent() public {
+        address newSigner = makeAddr("newSigner");
+        vm.expectEmit(true, false, false, false);
+        emit ITreasury.SignerAdded(newSigner);
+        treasury.addSigner(newSigner);
+    }
+
+    function test_removeSigner_emitsEvent() public {
+        vm.expectEmit(true, false, false, false);
+        emit ITreasury.SignerRemoved(signer3);
+        treasury.removeSigner(signer3);
+    }
+
+    function test_updateThreshold_emitsEvent() public {
+        vm.expectEmit(false, false, false, true);
+        emit ITreasury.ThresholdUpdated(2, 3);
+        treasury.updateThreshold(3);
+    }
+
+    function test_annualBudgetReset_emitsEvent() public {
+        vm.warp(treasury.yearStartTime() + 365 days);
+        vm.expectEmit(false, false, false, true);
+        uint256 expectedBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        emit ITreasury.AnnualBudgetReset(2, expectedBudget);
+        treasury.resetAnnualBudget();
+    }
+}
