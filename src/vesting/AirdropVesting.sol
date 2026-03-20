@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IAirdropVesting} from "../interfaces/IAirdropVesting.sol";
+import {IFundIsolation} from "../interfaces/IFundIsolation.sol";
+import {Constants} from "../libraries/Constants.sol";
+
+/// @title AirdropVesting - Activity-Bound Airdrop Vesting (UUPS Upgradeable)
+/// @notice Manages 150M OPC airdrop with 3 tiers and progressive release:
+///         20% instant, +30% after 3 votes, +50% after 30 active days.
+///         Tokens are sent to user wallets on claim; transfer restrictions are enforced
+///         via checkTransfer() called from OPCToken._update().
+contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, IAirdropVesting {
+    // ============ Constants ============
+    uint256 public constant INSTANT_RATE = Constants.AIRDROP_INSTANT_RELEASE;
+    uint256 public constant VOTING_RATE = Constants.AIRDROP_VOTING_RELEASE;
+    uint256 public constant ACTIVE_RATE = Constants.AIRDROP_ACTIVE_RELEASE;
+    uint256 public constant RATE_DENOMINATOR = Constants.BASIS_POINTS;
+    uint256 public constant REQUIRED_VOTES = Constants.AIRDROP_REQUIRED_VOTES;
+    uint256 public constant REQUIRED_ACTIVE_DAYS = Constants.AIRDROP_REQUIRED_ACTIVE_DAYS;
+
+    bytes32 public constant AIRDROP_POOL_ID = keccak256("Growth_Airdrop");
+
+    // ============ Storage ============
+    address public token;
+    address public voteOracle;
+    address public freezeManager;
+    address public fundIsolation;
+
+    uint256 public totalAllocated;
+    uint256 public totalRegistered;
+
+    // ============ Mappings ============
+    mapping(address => AirdropAllocation) private _allocations;
+    TierInfo[3] private _tiers;
+
+    // ============ Upgrade gap ============
+    uint256[50] private __gap;
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @notice Initialize the AirdropVesting contract
+    /// @param _token The OPC token contract address
+    /// @param _freezeManager The freeze manager address (anti-sybil)
+    function initialize(address _token, address _freezeManager) external initializer {
+        if (_token == address(0)) revert ZeroAddress();
+        if (_freezeManager == address(0)) revert ZeroAddress();
+
+        __Ownable_init(msg.sender);
+        __UUPSUpgradeable_init();
+
+        token = _token;
+        freezeManager = _freezeManager;
+
+        // Initialize tier info
+        _tiers[0] = TierInfo({
+            amountPerRecipient: Constants.AIRDROP_TIER_0_AMOUNT,
+            maxRecipients: Constants.AIRDROP_TIER_0_CAPACITY,
+            claimedCount: 0
+        });
+        _tiers[1] = TierInfo({
+            amountPerRecipient: Constants.AIRDROP_TIER_1_AMOUNT,
+            maxRecipients: Constants.AIRDROP_TIER_1_CAPACITY,
+            claimedCount: 0
+        });
+        _tiers[2] = TierInfo({
+            amountPerRecipient: Constants.AIRDROP_TIER_2_AMOUNT,
+            maxRecipients: Constants.AIRDROP_TIER_2_CAPACITY,
+            claimedCount: 0
+        });
+    }
+
+    // ============ User Functions ============
+
+    /// @notice Claim airdrop for a specific tier. Transfers tier amount to caller's wallet.
+    /// @param tier The airdrop tier (0, 1, or 2)
+    function claimAirdrop(uint8 tier) external {
+        if (tier > 2) revert InvalidTier(tier);
+        if (_allocations[msg.sender].totalAmount > 0) revert AlreadyAllocated(msg.sender);
+
+        TierInfo storage tierInfo = _tiers[tier];
+        if (tierInfo.claimedCount >= tierInfo.maxRecipients) revert TierSoldOut(tier);
+
+        uint256 tierAmount = tierInfo.amountPerRecipient;
+        uint256 instantAmount = tierAmount * INSTANT_RATE / RATE_DENOMINATOR;
+        uint256 votingAmount = tierAmount * VOTING_RATE / RATE_DENOMINATOR;
+        uint256 activeAmount = tierAmount - instantAmount - votingAmount;
+
+        // Effects
+        tierInfo.claimedCount += 1;
+        totalAllocated += tierAmount;
+        totalRegistered += 1;
+
+        _allocations[msg.sender] = AirdropAllocation({
+            totalAmount: tierAmount,
+            instantAmount: instantAmount,
+            votingAmount: votingAmount,
+            activeAmount: activeAmount,
+            released: 0,
+            claimed: 0,
+            voteCount: 0,
+            activeDayCount: 0,
+            firstActivityTime: 0,
+            lastActivityTime: 0,
+            frozen: false,
+            phase: ReleasePhase.Instant
+        });
+
+        // Interaction: withdraw from FundIsolation pool to user's wallet
+        IFundIsolation(fundIsolation).withdraw(AIRDROP_POOL_ID, msg.sender, tierAmount);
+
+        emit AirdropAllocated(msg.sender, tierAmount, instantAmount);
+    }
+
+    /// @notice Accounting-only withdraw. Updates claimed to match currently released amount.
+    ///         No token transfer (tokens are already in user's wallet from claimAirdrop).
+    /// @return amount The newly claimable amount (released - previously claimed)
+    function withdraw() external returns (uint256 amount) {
+        AirdropAllocation storage alloc = _allocations[msg.sender];
+        if (alloc.totalAmount == 0) revert NotAllocated(msg.sender);
+
+        uint256 released = _computeReleased(alloc);
+        amount = released - alloc.claimed;
+        if (amount == 0) revert NothingToClaim();
+
+        alloc.claimed = released;
+
+        emit TokensClaimed(msg.sender, amount);
+    }
+
+    // ============ Oracle Functions ============
+
+    /// @notice Record a governance vote for an airdrop recipient. Only callable by voteOracle.
+    /// @param voter The voter address
+    function recordVote(address voter) external {
+        if (msg.sender != voteOracle) revert NotAuthorizedOracle();
+
+        AirdropAllocation storage alloc = _allocations[voter];
+        if (alloc.totalAmount == 0) revert NotAllocated(voter);
+
+        alloc.voteCount += 1;
+
+        emit VoteRecorded(voter, alloc.voteCount);
+
+        // Check if voting milestone just reached
+        if (alloc.voteCount == REQUIRED_VOTES) {
+            _updatePhase(alloc, voter);
+            emit VotingMilestoneReached(voter, alloc.voteCount, alloc.votingAmount);
+        }
+    }
+
+    /// @notice Record an activity day for an airdrop recipient. Only callable by voteOracle.
+    ///         Same-day activities are deduplicated using UTC day boundaries.
+    /// @param user The user address
+    function recordActivity(address user) external {
+        if (msg.sender != voteOracle) revert NotAuthorizedOracle();
+
+        AirdropAllocation storage alloc = _allocations[user];
+        if (alloc.totalAmount == 0) revert NotAllocated(user);
+
+        // Deduplicate: only count if different UTC day
+        uint256 currentDay = block.timestamp / 1 days;
+        uint256 lastDay = alloc.lastActivityTime / 1 days;
+
+        if (alloc.lastActivityTime == 0 || currentDay != lastDay) {
+            if (alloc.firstActivityTime == 0) {
+                alloc.firstActivityTime = block.timestamp;
+            }
+            alloc.activeDayCount += 1;
+            alloc.lastActivityTime = block.timestamp;
+
+            emit ActivityRecorded(user, block.timestamp);
+
+            // Check if activity milestone just reached
+            if (alloc.activeDayCount == REQUIRED_ACTIVE_DAYS) {
+                _updatePhase(alloc, user);
+                emit ActiveMilestoneReached(user, alloc.activeDayCount, alloc.activeAmount);
+            }
+        }
+    }
+
+    // ============ Management Functions ============
+
+    /// @notice Freeze an airdrop account. Frozen accounts cannot transfer any tokens.
+    /// @param account The account to freeze
+    /// @param reason The reason for freezing (e.g. "sybil detected")
+    function freezeAccount(address account, string calldata reason) external {
+        if (msg.sender != freezeManager) revert NotAuthorizedFreezeManager();
+
+        AirdropAllocation storage alloc = _allocations[account];
+        if (alloc.totalAmount == 0) revert NotAllocated(account);
+
+        alloc.frozen = true;
+
+        emit TokensFrozen(account, alloc.totalAmount, reason);
+    }
+
+    /// @notice Unfreeze an airdrop account, restoring transfer ability.
+    /// @param account The account to unfreeze
+    function unfreezeAccount(address account) external {
+        if (msg.sender != freezeManager) revert NotAuthorizedFreezeManager();
+
+        AirdropAllocation storage alloc = _allocations[account];
+        if (alloc.totalAmount == 0) revert NotAllocated(account);
+
+        alloc.frozen = false;
+    }
+
+    /// @notice Update the vote oracle address. Owner only.
+    /// @param _voteOracle The new oracle address
+    function setVoteOracle(address _voteOracle) external onlyOwner {
+        if (_voteOracle == address(0)) revert ZeroAddress();
+
+        address oldOracle = voteOracle;
+        voteOracle = _voteOracle;
+
+        emit OracleUpdated(oldOracle, _voteOracle);
+    }
+
+    /// @notice Update the freeze manager address. Owner only.
+    /// @param _freezeManager The new freeze manager address
+    function setFreezeManager(address _freezeManager) external onlyOwner {
+        if (_freezeManager == address(0)) revert ZeroAddress();
+
+        address oldManager = freezeManager;
+        freezeManager = _freezeManager;
+
+        emit FreezeManagerUpdated(oldManager, _freezeManager);
+    }
+
+    /// @notice Set the FundIsolation contract address. Owner only.
+    /// @param _fundIsolation The FundIsolation contract address
+    function setFundIsolation(address _fundIsolation) external onlyOwner {
+        if (_fundIsolation == address(0)) revert ZeroAddress();
+
+        fundIsolation = _fundIsolation;
+    }
+
+    // ============ Transfer Hook ============
+
+    /// @notice Called by OPCToken._update() on every transfer. Returns whether the transfer is allowed.
+    /// @dev For non-airdrop users, always returns true. For airdrop users, restricts unreleased tokens.
+    /// @param from The sender address
+    /// @param amount The transfer amount
+    /// @return True if the transfer is allowed
+    function checkTransfer(address from, uint256 amount) external view returns (bool) {
+        AirdropAllocation storage alloc = _allocations[from];
+
+        // Non-airdrop user: no restrictions
+        if (alloc.totalAmount == 0) return true;
+
+        // Frozen account: all transfers blocked
+        if (alloc.frozen) return false;
+
+        // Compute live released amount from milestones
+        uint256 released = _computeReleased(alloc);
+        uint256 unreleased = alloc.totalAmount - released;
+
+        // User's balance must cover both the transfer and the unreleased tokens
+        uint256 balance = IERC20(token).balanceOf(from);
+        if (balance < unreleased) return false;
+
+        uint256 transferable = balance - unreleased;
+        return amount <= transferable;
+    }
+
+    // ============ View Functions ============
+
+    /// @notice Get the full allocation details for an account
+    /// @param recipient The account to query
+    /// @return The AirdropAllocation struct
+    function getAllocation(address recipient) external view returns (AirdropAllocation memory) {
+        return _allocations[recipient];
+    }
+
+    /// @notice Get tier information
+    /// @param tier The tier index (0, 1, or 2)
+    /// @return The TierInfo struct
+    function getTierInfo(uint8 tier) external view returns (TierInfo memory) {
+        if (tier > 2) revert InvalidTier(tier);
+        return _tiers[tier];
+    }
+
+    /// @notice Get the claimable amount (released - claimed) for an account
+    /// @param recipient The account to query
+    /// @return The amount that can be claimed via withdraw()
+    function claimableAmount(address recipient) external view returns (uint256) {
+        AirdropAllocation storage alloc = _allocations[recipient];
+        if (alloc.totalAmount == 0) return 0;
+
+        uint256 released = _computeReleased(alloc);
+        return released - alloc.claimed;
+    }
+
+    /// @notice Check if a transfer of the given amount is allowed for an account
+    /// @param account The account to check
+    /// @param amount The transfer amount
+    /// @return True if the transfer would be allowed
+    function isTransferable(address account, uint256 amount) external view returns (bool) {
+        AirdropAllocation storage alloc = _allocations[account];
+
+        if (alloc.totalAmount == 0) return true;
+        if (alloc.frozen) return false;
+
+        uint256 released = _computeReleased(alloc);
+        uint256 unreleased = alloc.totalAmount - released;
+        uint256 balance = IERC20(token).balanceOf(account);
+        if (balance < unreleased) return false;
+
+        uint256 transferable = balance - unreleased;
+        return amount <= transferable;
+    }
+
+    // ============ Internal Functions ============
+
+    /// @notice Compute the total released amount based on milestones (live calculation)
+    /// @param alloc The allocation to compute for
+    /// @return released The total released amount
+    function _computeReleased(AirdropAllocation storage alloc) internal view returns (uint256 released) {
+        // Instant release is always available
+        released = alloc.instantAmount;
+
+        // Voting gate: +30% after required votes
+        if (alloc.voteCount >= REQUIRED_VOTES) {
+            released += alloc.votingAmount;
+        }
+
+        // Activity gate: +50% after required active days
+        if (alloc.activeDayCount >= REQUIRED_ACTIVE_DAYS) {
+            released += alloc.activeAmount;
+        }
+    }
+
+    /// @notice Update the release phase based on current milestones
+    /// @param alloc The allocation to update
+    /// @param account The account address (for event context, unused in logic)
+    function _updatePhase(AirdropAllocation storage alloc, address account) internal {
+        // Suppress unused parameter warning
+        (account);
+
+        bool votingPassed = alloc.voteCount >= REQUIRED_VOTES;
+        bool activityPassed = alloc.activeDayCount >= REQUIRED_ACTIVE_DAYS;
+
+        if (votingPassed && activityPassed) {
+            alloc.phase = ReleasePhase.FullyVested;
+        } else if (activityPassed) {
+            alloc.phase = ReleasePhase.ActiveGate;
+        } else if (votingPassed) {
+            alloc.phase = ReleasePhase.VotingGate;
+        }
+    }
+
+    /// @notice UUPS upgrade authorization
+    /// @param newImplementation The new implementation address
+    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}
+}
