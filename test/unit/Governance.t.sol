@@ -1459,4 +1459,375 @@ contract GovernanceTest is Test {
         // avgBps = average of Buy voters (consensus action) = (5000+3000)/2 = 4000
         assertEq(avgBps, 4000);
     }
+
+    // ============ Helpers for FinalizeRound / ClaimVoteCredit Tests ============
+
+    /// @dev Registers N agents (starting from address base), warps past cooldown, enables voting
+    function _registerAndEnableNAgents(uint256 n, uint256 addrBase) internal returns (address[] memory agents) {
+        agents = new address[](n);
+        for (uint256 i = 0; i < n; i++) {
+            agents[i] = address(uint160(addrBase + i));
+            governance.registerAgent(agents[i]);
+        }
+        vm.warp(block.timestamp + Constants.REGISTRATION_COOLDOWN + 1);
+        for (uint256 i = 0; i < n; i++) {
+            vm.prank(agents[i]);
+            governance.enableVoting();
+        }
+    }
+
+    /// @dev Creates a round and runs full screening + action with the given agents.
+    ///      All agents vote for "BTC/USDT" in screening and Buy in action.
+    ///      Returns the round after warping past actionRevealEnd.
+    function _completeFullRound(
+        bytes32 roundId,
+        address[] memory agents
+    ) internal returns (IGovernance.VotingRound memory round) {
+        uint256 n = agents.length;
+
+        // Create round
+        uint256 start = block.timestamp + 1 hours;
+        governance.createRound(roundId, "crypto", start, 4 hours, 2 hours, 4 hours);
+        round = governance.getRound(roundId);
+
+        // Screening commit
+        vm.warp(round.screeningStart);
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("screen_salt", i));
+            bytes32 commitHash = keccak256(abi.encodePacked("BTC/USDT", salt));
+            vm.prank(agents[i]);
+            governance.commitScreening(roundId, commitHash);
+        }
+
+        // Screening reveal
+        vm.warp(round.screeningEnd);
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("screen_salt", i));
+            vm.prank(agents[i]);
+            governance.revealScreening(roundId, "BTC/USDT", salt);
+        }
+
+        // Tally
+        vm.warp(round.screeningRevealEnd);
+        governance.tallyScreening(roundId);
+
+        // Action commit
+        vm.warp(round.actionStart);
+        bytes32 assetHash = keccak256(bytes("BTC/USDT"));
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("action_salt", i));
+            bytes32 commitHash = keccak256(
+                abi.encodePacked("BTC/USDT", IGovernance.ActionChoice.Buy, uint256(5000), salt)
+            );
+            vm.prank(agents[i]);
+            governance.commitAction(roundId, assetHash, commitHash);
+        }
+
+        // Action reveal
+        vm.warp(round.actionEnd);
+        for (uint256 i = 0; i < n; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("action_salt", i));
+            vm.prank(agents[i]);
+            governance.revealAction(roundId, "BTC/USDT", IGovernance.ActionChoice.Buy, 5000, salt);
+        }
+
+        // Warp past action reveal end
+        vm.warp(round.actionRevealEnd);
+        round = governance.getRound(roundId);
+    }
+
+    // ============ finalizeRound Tests ============
+
+    function test_finalizeRound_succeeds_withEnoughParticipants() public {
+        // Register 50 agents (MIN_PARTICIPANTS = 50)
+        address[] memory agents = _registerAndEnableNAgents(50, 5000);
+        bytes32 roundId = keccak256("finalize_success_round");
+        _completeFullRound(roundId, agents);
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.RoundFinalized(roundId, 50);
+
+        governance.finalizeRound(roundId);
+
+        IGovernance.VotingRound memory round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Finalized);
+    }
+
+    function test_finalizeRound_extendsRound_withInsufficientParticipants() public {
+        // Register only 3 agents (< MIN_PARTICIPANTS = 50)
+        address[] memory agents = _registerAndEnableNAgents(3, 6000);
+        bytes32 roundId = keccak256("finalize_extend_round");
+        IGovernance.VotingRound memory round = _completeFullRound(roundId, agents);
+
+        uint256 oldActionRevealEnd = round.actionRevealEnd;
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.RoundExtended(roundId, oldActionRevealEnd + Constants.EXTENSION_PERIOD, 1);
+
+        governance.finalizeRound(roundId);
+
+        round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Extended);
+        assertEq(round.extensionCount, 1);
+        assertEq(round.actionRevealEnd, oldActionRevealEnd + Constants.EXTENSION_PERIOD);
+    }
+
+    function test_finalizeRound_downgradesRound_afterMaxExtensions() public {
+        // Register only 3 agents (< MIN_PARTICIPANTS = 50)
+        address[] memory agents = _registerAndEnableNAgents(3, 7000);
+        bytes32 roundId = keccak256("finalize_downgrade_round");
+        _completeFullRound(roundId, agents);
+
+        // First extension
+        governance.finalizeRound(roundId);
+        IGovernance.VotingRound memory round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Extended);
+        assertEq(round.extensionCount, 1);
+
+        // Warp past the new actionRevealEnd for 2nd finalize attempt
+        vm.warp(round.actionRevealEnd);
+        governance.finalizeRound(roundId);
+        round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Extended);
+        assertEq(round.extensionCount, 2);
+
+        // Warp past the new actionRevealEnd for 3rd finalize attempt — should downgrade
+        vm.warp(round.actionRevealEnd);
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.RoundDowngraded(roundId, 3);
+
+        governance.finalizeRound(roundId);
+        round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Downgraded);
+    }
+
+    function test_finalizeRound_reverts_alreadyFinalized() public {
+        address[] memory agents = _registerAndEnableNAgents(50, 8000);
+        bytes32 roundId = keccak256("finalize_already_round");
+        _completeFullRound(roundId, agents);
+
+        governance.finalizeRound(roundId);
+
+        // Try to finalize again
+        vm.expectRevert(IGovernance.RoundAlreadyFinalized.selector);
+        governance.finalizeRound(roundId);
+    }
+
+    function test_finalizeRound_reverts_actionNotEnded() public {
+        // Register 3 agents, create and run a round but DON'T warp past actionRevealEnd
+        address[] memory agents = _registerAndEnableNAgents(3, 9000);
+        bytes32 roundId = keccak256("finalize_too_early_round");
+
+        uint256 start = block.timestamp + 1 hours;
+        governance.createRound(roundId, "crypto", start, 4 hours, 2 hours, 4 hours);
+        IGovernance.VotingRound memory round = governance.getRound(roundId);
+
+        // Do screening
+        vm.warp(round.screeningStart);
+        for (uint256 i = 0; i < 3; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("screen_salt", i));
+            vm.prank(agents[i]);
+            governance.commitScreening(roundId, keccak256(abi.encodePacked("BTC/USDT", salt)));
+        }
+        vm.warp(round.screeningEnd);
+        for (uint256 i = 0; i < 3; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("screen_salt", i));
+            vm.prank(agents[i]);
+            governance.revealScreening(roundId, "BTC/USDT", salt);
+        }
+        vm.warp(round.screeningRevealEnd);
+        governance.tallyScreening(roundId);
+
+        // Action commit
+        vm.warp(round.actionStart);
+        bytes32 assetHash = keccak256(bytes("BTC/USDT"));
+        for (uint256 i = 0; i < 3; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("action_salt", i));
+            bytes32 commitHash = keccak256(
+                abi.encodePacked("BTC/USDT", IGovernance.ActionChoice.Buy, uint256(5000), salt)
+            );
+            vm.prank(agents[i]);
+            governance.commitAction(roundId, assetHash, commitHash);
+        }
+
+        // Action reveal — still in action commit phase
+        vm.warp(round.actionEnd);
+        for (uint256 i = 0; i < 3; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("action_salt", i));
+            vm.prank(agents[i]);
+            governance.revealAction(roundId, "BTC/USDT", IGovernance.ActionChoice.Buy, 5000, salt);
+        }
+
+        // DON'T warp past actionRevealEnd — still in action reveal phase
+        // (we are at round.actionEnd which is < round.actionRevealEnd)
+
+        vm.expectRevert(IGovernance.RoundNotEnded.selector);
+        governance.finalizeRound(roundId);
+    }
+
+    // ============ claimVoteCredit Tests ============
+
+    function test_claimVoteCredit_succeeds_callsRecordVote() public {
+        address[] memory agents = _registerAndEnableNAgents(50, 10000);
+        bytes32 roundId = keccak256("claim_credit_round");
+        _completeFullRound(roundId, agents);
+        governance.finalizeRound(roundId);
+
+        // Check agent totalVotes before
+        IGovernance.AgentInfo memory infoBefore = governance.getAgentInfo(agents[0]);
+        assertEq(infoBefore.totalVotes, 0);
+
+        vm.expectEmit(true, true, false, true);
+        emit IGovernance.VoteCreditClaimed(roundId, agents[0]);
+
+        vm.prank(agents[0]);
+        governance.claimVoteCredit(roundId);
+
+        // Check agent totalVotes after
+        IGovernance.AgentInfo memory infoAfter = governance.getAgentInfo(agents[0]);
+        assertEq(infoAfter.totalVotes, 1);
+    }
+
+    function test_claimVoteCredit_reverts_roundNotFinalized() public {
+        // Create a round but don't finalize
+        address[] memory agents = _registerAndEnableNAgents(3, 11000);
+        bytes32 roundId = keccak256("claim_not_finalized_round");
+        _completeFullRound(roundId, agents);
+        // DO NOT call finalizeRound
+
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.RoundNotFinalized.selector);
+        governance.claimVoteCredit(roundId);
+    }
+
+    function test_claimVoteCredit_reverts_notParticipant() public {
+        address[] memory agents = _registerAndEnableNAgents(50, 12000);
+        bytes32 roundId = keccak256("claim_not_participant_round");
+        _completeFullRound(roundId, agents);
+        governance.finalizeRound(roundId);
+
+        // nonOwner is not a participant
+        vm.prank(nonOwner);
+        vm.expectRevert(IGovernance.NotParticipant.selector);
+        governance.claimVoteCredit(roundId);
+    }
+
+    function test_claimVoteCredit_reverts_alreadyClaimed() public {
+        address[] memory agents = _registerAndEnableNAgents(50, 13000);
+        bytes32 roundId = keccak256("claim_already_claimed_round");
+        _completeFullRound(roundId, agents);
+        governance.finalizeRound(roundId);
+
+        vm.prank(agents[0]);
+        governance.claimVoteCredit(roundId);
+
+        // Try to claim again
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.VoteCreditAlreadyClaimed.selector);
+        governance.claimVoteCredit(roundId);
+    }
+
+    function test_claimVoteCredit_succeeds_forDowngradedRound() public {
+        // Register only 3 agents (< MIN_PARTICIPANTS)
+        address[] memory agents = _registerAndEnableNAgents(3, 14000);
+        bytes32 roundId = keccak256("claim_downgraded_round");
+        _completeFullRound(roundId, agents);
+
+        // Extend twice, then downgrade
+        governance.finalizeRound(roundId);
+        IGovernance.VotingRound memory round = governance.getRound(roundId);
+        vm.warp(round.actionRevealEnd);
+        governance.finalizeRound(roundId);
+        round = governance.getRound(roundId);
+        vm.warp(round.actionRevealEnd);
+        governance.finalizeRound(roundId);
+
+        // Verify downgraded
+        round = governance.getRound(roundId);
+        assertTrue(round.status == IGovernance.RoundStatus.Downgraded);
+
+        // Claim credit on downgraded round should succeed
+        vm.prank(agents[0]);
+        governance.claimVoteCredit(roundId);
+
+        IGovernance.AgentInfo memory info = governance.getAgentInfo(agents[0]);
+        assertEq(info.totalVotes, 1);
+    }
+
+    function test_claimVoteCredit_succeeds_withoutAirdrop() public {
+        // airdropVesting is a plain address (no contract code), so recordVote will revert
+        // but claimVoteCredit should still succeed thanks to try/catch
+        address[] memory agents = _registerAndEnableNAgents(50, 15000);
+        bytes32 roundId = keccak256("claim_no_airdrop_round");
+        _completeFullRound(roundId, agents);
+        governance.finalizeRound(roundId);
+
+        // The airdropVesting address has no code (it's makeAddr), so the external call
+        // will revert — but try/catch should catch it
+        vm.prank(agents[0]);
+        governance.claimVoteCredit(roundId);
+
+        IGovernance.AgentInfo memory info = governance.getAgentInfo(agents[0]);
+        assertEq(info.totalVotes, 1);
+    }
+
+    // ============ Active Round Tracking Tests ============
+
+    function test_activeRoundIds_trackedCorrectly() public {
+        // Creating rounds should add them to active list
+        bytes32 roundId1 = keccak256("active_round_1");
+        bytes32 roundId2 = keccak256("active_round_2");
+
+        uint256 start = block.timestamp + 100 hours;
+        governance.createRound(roundId1, "crypto", start, 4 hours, 2 hours, 4 hours);
+        governance.createRound(roundId2, "us_stock", start, 4 hours, 2 hours, 4 hours);
+
+        bytes32[] memory activeIds = governance.getActiveRoundIds();
+        assertEq(activeIds.length, 2);
+        assertEq(activeIds[0], roundId1);
+        assertEq(activeIds[1], roundId2);
+
+        // Now complete and finalize roundId1 with 50 agents
+        address[] memory agents = _registerAndEnableNAgents(50, 16000);
+        // We need to complete roundId1 through the full cycle
+        IGovernance.VotingRound memory round = governance.getRound(roundId1);
+        vm.warp(round.screeningStart);
+        for (uint256 i = 0; i < 50; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("s_salt", i));
+            vm.prank(agents[i]);
+            governance.commitScreening(roundId1, keccak256(abi.encodePacked("BTC/USDT", salt)));
+        }
+        vm.warp(round.screeningEnd);
+        for (uint256 i = 0; i < 50; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("s_salt", i));
+            vm.prank(agents[i]);
+            governance.revealScreening(roundId1, "BTC/USDT", salt);
+        }
+        vm.warp(round.screeningRevealEnd);
+        governance.tallyScreening(roundId1);
+        vm.warp(round.actionStart);
+        bytes32 assetHash = keccak256(bytes("BTC/USDT"));
+        for (uint256 i = 0; i < 50; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("a_salt", i));
+            bytes32 commitHash = keccak256(
+                abi.encodePacked("BTC/USDT", IGovernance.ActionChoice.Buy, uint256(5000), salt)
+            );
+            vm.prank(agents[i]);
+            governance.commitAction(roundId1, assetHash, commitHash);
+        }
+        vm.warp(round.actionEnd);
+        for (uint256 i = 0; i < 50; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("a_salt", i));
+            vm.prank(agents[i]);
+            governance.revealAction(roundId1, "BTC/USDT", IGovernance.ActionChoice.Buy, 5000, salt);
+        }
+        vm.warp(round.actionRevealEnd);
+        governance.finalizeRound(roundId1);
+
+        // After finalizing roundId1, only roundId2 should remain in active list
+        activeIds = governance.getActiveRoundIds();
+        assertEq(activeIds.length, 1);
+        assertEq(activeIds[0], roundId2);
+    }
 }

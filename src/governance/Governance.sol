@@ -8,6 +8,7 @@ import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/Pau
 import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
 import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IGovernance} from "../interfaces/IGovernance.sol";
+import {IAirdropVesting} from "../interfaces/IAirdropVesting.sol";
 import {Constants} from "../libraries/Constants.sol";
 
 /// @title Governance - Collective Intelligence Voting Platform (UUPS Upgradeable)
@@ -79,9 +80,15 @@ contract Governance is
     mapping(bytes32 => mapping(bytes32 => uint256)) private _positionBpsSum;
     mapping(bytes32 => mapping(bytes32 => uint256)) private _positionBpsCount;
 
+    // Vote credit tracking
+    mapping(bytes32 => mapping(address => bool)) private _creditClaimed;
+
+    // Active round tracking (for pause compensation in Task 10)
+    bytes32[] private _activeRoundIds;
+
     // ============ Storage Gap ============
 
-    uint256[32] private __gap;
+    uint256[30] private __gap;
 
     // ============ Constructor ============
 
@@ -298,6 +305,8 @@ contract Governance is
         round.extensionCount = 0;
         round.pausedDuration = 0;
 
+        _activeRoundIds.push(roundId);
+
         emit RoundCreated(roundId, assetClass, screeningStart);
     }
 
@@ -462,14 +471,86 @@ contract Governance is
         }
     }
 
-    /// @notice Finalize a voting round — stub, to be implemented
-    function finalizeRound(bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Finalize a voting round — checks participant threshold, extends or downgrades if insufficient
+    /// @param roundId Round identifier
+    function finalizeRound(bytes32 roundId) external whenNotPaused {
+        VotingRound storage round = _rounds[roundId];
+
+        // Must be past action reveal end
+        if (block.timestamp < round.actionRevealEnd) {
+            revert RoundNotEnded();
+        }
+
+        // Must not already be finalized or downgraded
+        if (round.status == RoundStatus.Finalized || round.status == RoundStatus.Downgraded) {
+            revert RoundAlreadyFinalized();
+        }
+
+        uint256 participants = round.participantCount;
+
+        if (participants >= MIN_PARTICIPANTS) {
+            // Enough participants — finalize
+            round.status = RoundStatus.Finalized;
+            _removeActiveRound(roundId);
+            emit RoundFinalized(roundId, participants);
+        } else if (round.extensionCount < MAX_EXTENSIONS) {
+            // Not enough participants, but can extend
+            unchecked {
+                ++round.extensionCount;
+            }
+            round.screeningEnd += EXTENSION_PERIOD;
+            round.screeningRevealEnd += EXTENSION_PERIOD;
+            round.actionStart += EXTENSION_PERIOD;
+            round.actionEnd += EXTENSION_PERIOD;
+            round.actionRevealEnd += EXTENSION_PERIOD;
+            round.status = RoundStatus.Extended;
+            emit RoundExtended(roundId, round.actionRevealEnd, round.extensionCount);
+        } else {
+            // Max extensions reached — downgrade
+            round.status = RoundStatus.Downgraded;
+            _removeActiveRound(roundId);
+            emit RoundDowngraded(roundId, participants);
+        }
     }
 
-    /// @notice Claim vote credit after round finalization — stub, to be implemented
-    function claimVoteCredit(bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Claim vote credit after round finalization (pull model)
+    /// @param roundId Round identifier
+    /// @dev Allowed during pause (no whenNotPaused modifier)
+    function claimVoteCredit(bytes32 roundId) external {
+        address caller = _msgSender();
+
+        VotingRound storage round = _rounds[roundId];
+
+        // Round must be Finalized or Downgraded
+        if (round.status != RoundStatus.Finalized && round.status != RoundStatus.Downgraded) {
+            revert RoundNotFinalized();
+        }
+
+        // Caller must have participated
+        if (!_hasParticipated[roundId][caller]) {
+            revert NotParticipant();
+        }
+
+        // Must not have already claimed
+        if (_creditClaimed[roundId][caller]) {
+            revert VoteCreditAlreadyClaimed();
+        }
+
+        // Mark claimed
+        _creditClaimed[roundId][caller] = true;
+
+        // Increment totalVotes
+        unchecked {
+            ++_agents[caller].totalVotes;
+        }
+
+        // Call AirdropVesting.recordVote — try/catch so non-airdrop agents can still claim
+        // Only attempt call if airdropVesting has code (try/catch cannot catch calls to EOAs)
+        if (airdropVesting.code.length > 0) {
+            try IAirdropVesting(airdropVesting).recordVote(caller) {} catch {}
+        }
+
+        emit VoteCreditClaimed(roundId, caller);
     }
 
     /// @notice Get screening results (Top N assets and their vote counts)
@@ -791,6 +872,26 @@ contract Governance is
             h == keccak256("a_stock") ||
             h == keccak256("futures")
         );
+    }
+
+    /// @notice Get the list of active round IDs
+    /// @return Array of active round IDs
+    function getActiveRoundIds() external view returns (bytes32[] memory) {
+        return _activeRoundIds;
+    }
+
+    /// @dev Remove a round from the active rounds array (swap with last and pop)
+    /// @param roundId Round to remove
+    function _removeActiveRound(bytes32 roundId) internal {
+        uint256 len = _activeRoundIds.length;
+        for (uint256 i = 0; i < len;) {
+            if (_activeRoundIds[i] == roundId) {
+                _activeRoundIds[i] = _activeRoundIds[len - 1];
+                _activeRoundIds.pop();
+                return;
+            }
+            unchecked { ++i; }
+        }
     }
 
     // ============ Internal Overrides ============

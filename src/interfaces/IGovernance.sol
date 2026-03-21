@@ -157,6 +157,7 @@ interface IGovernance {
     error ArrayLengthMismatch();
     error ZeroAddress();
     error RoundAlreadyExists(bytes32 roundId);
+    error RoundNotEnded();
     error AssetNameTooLong(uint256 length, uint256 maxLength);
     error TooManyUniqueAssets(uint256 count, uint256 maxCount);
     error PositionBpsExceedsMax(uint256 actual, uint256 max);
