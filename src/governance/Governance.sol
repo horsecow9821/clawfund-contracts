@@ -66,9 +66,22 @@ contract Governance is
     // Participation tracking
     mapping(bytes32 => mapping(address => bool)) private _hasParticipated;
 
+    // Top N assets from tally
+    mapping(bytes32 => string[]) private _topAssets;
+    mapping(bytes32 => mapping(bytes32 => bool)) private _isTopAsset;
+
+    // Action (Round 2) - per asset
+    mapping(bytes32 => mapping(address => mapping(bytes32 => bytes32))) private _actionCommits;
+    mapping(bytes32 => mapping(address => mapping(bytes32 => bool))) private _actionRevealed;
+
+    // Action vote results
+    mapping(bytes32 => mapping(bytes32 => uint256[5])) private _actionVoteCounts;
+    mapping(bytes32 => mapping(bytes32 => uint256)) private _positionBpsSum;
+    mapping(bytes32 => mapping(bytes32 => uint256)) private _positionBpsCount;
+
     // ============ Storage Gap ============
 
-    uint256[40] private __gap;
+    uint256[32] private __gap;
 
     // ============ Constructor ============
 
@@ -375,35 +388,78 @@ contract Governance is
         emit ScreeningRevealed(roundId, sender, asset);
     }
 
-    /// @notice Tally screening results — stub, to be implemented
-    function tallyScreening(bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Tally screening results — compute Top N assets by vote count
+    /// @param roundId Round identifier
+    /// @dev Must be called after screening reveal ends. Stores top N in _topAssets.
+    function tallyScreening(bytes32 roundId) external {
+        _tallyScreening(roundId);
     }
 
-    /// @notice Submit encrypted action vote — stub, to be implemented
-    function commitAction(bytes32, bytes32, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Submit encrypted action vote (commit, single asset)
+    /// @param roundId Round identifier
+    /// @param assetHash keccak256(bytes(asset)) — asset identifier
+    /// @param commitHash keccak256(abi.encodePacked(asset, choice, positionBps, salt))
+    function commitAction(bytes32 roundId, bytes32 assetHash, bytes32 commitHash) external whenNotPaused {
+        _commitAction(roundId, assetHash, commitHash, _msgSender());
     }
 
-    /// @notice Reveal action vote — stub, to be implemented
-    function revealAction(bytes32, string calldata, ActionChoice, uint256, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Reveal action vote (single asset)
+    /// @param roundId Round identifier
+    /// @param asset Asset name (must be in Top N)
+    /// @param choice Action choice
+    /// @param positionBps Suggested position in basis points
+    /// @param salt Random salt used during commit
+    function revealAction(
+        bytes32 roundId,
+        string calldata asset,
+        ActionChoice choice,
+        uint256 positionBps,
+        bytes32 salt
+    ) external whenNotPaused {
+        _revealAction(roundId, asset, choice, positionBps, salt, _msgSender());
     }
 
-    /// @notice Batch commit action votes — stub, to be implemented
-    function commitActionBatch(bytes32, bytes32[] calldata, bytes32[] calldata) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Batch commit action votes for multiple assets
+    /// @param roundId Round identifier
+    /// @param assetHashes Array of asset hashes
+    /// @param commitHashes Array of corresponding commit hashes
+    function commitActionBatch(
+        bytes32 roundId,
+        bytes32[] calldata assetHashes,
+        bytes32[] calldata commitHashes
+    ) external whenNotPaused {
+        if (assetHashes.length != commitHashes.length) revert ArrayLengthMismatch();
+
+        address sender = _msgSender();
+        for (uint256 i = 0; i < assetHashes.length;) {
+            _commitAction(roundId, assetHashes[i], commitHashes[i], sender);
+            unchecked { ++i; }
+        }
     }
 
-    /// @notice Batch reveal action votes — stub, to be implemented
+    /// @notice Batch reveal action votes for multiple assets
+    /// @param roundId Round identifier
+    /// @param assets Array of asset names
+    /// @param choices Array of action choices
+    /// @param positionBps Array of position BPS values
+    /// @param salts Array of salts
     function revealActionBatch(
-        bytes32,
-        string[] calldata,
-        ActionChoice[] calldata,
-        uint256[] calldata,
-        bytes32[] calldata
-    ) external {
-        revert("NOT_IMPLEMENTED");
+        bytes32 roundId,
+        string[] calldata assets,
+        ActionChoice[] calldata choices,
+        uint256[] calldata positionBps,
+        bytes32[] calldata salts
+    ) external whenNotPaused {
+        uint256 len = assets.length;
+        if (len != choices.length || len != positionBps.length || len != salts.length) {
+            revert ArrayLengthMismatch();
+        }
+
+        address sender = _msgSender();
+        for (uint256 i = 0; i < len;) {
+            _revealAction(roundId, assets[i], choices[i], positionBps[i], salts[i], sender);
+            unchecked { ++i; }
+        }
     }
 
     /// @notice Finalize a voting round — stub, to be implemented
@@ -416,22 +472,55 @@ contract Governance is
         revert("NOT_IMPLEMENTED");
     }
 
-    /// @notice Get screening results — stub, to be implemented
-    function getScreeningResults(bytes32)
+    /// @notice Get screening results (Top N assets and their vote counts)
+    /// @param roundId Round identifier
+    /// @return assets Top N asset names sorted by vote count descending
+    /// @return voteCounts Corresponding vote counts
+    function getScreeningResults(bytes32 roundId)
         external
-        pure
+        view
         returns (string[] memory assets, uint256[] memory voteCounts)
     {
-        return (assets, voteCounts);
+        assets = _topAssets[roundId];
+        voteCounts = new uint256[](assets.length);
+        for (uint256 i = 0; i < assets.length;) {
+            bytes32 assetHash = keccak256(bytes(assets[i]));
+            voteCounts[i] = _screeningVoteCounts[roundId][assetHash];
+            unchecked { ++i; }
+        }
     }
 
-    /// @notice Get action results — stub, to be implemented
-    function getActionResults(bytes32, string calldata)
+    /// @notice Get action results for a specific asset
+    /// @param roundId Round identifier
+    /// @param asset Asset name
+    /// @return choices Vote counts for [Buy, Sell, Long, Short, Hold]
+    /// @return avgPositionBps Average position BPS for the consensus (winning) action
+    function getActionResults(bytes32 roundId, string calldata asset)
         external
-        pure
+        view
         returns (uint256[5] memory choices, uint256 avgPositionBps)
     {
-        return (choices, avgPositionBps);
+        bytes32 assetHash = keccak256(bytes(asset));
+        choices = _actionVoteCounts[roundId][assetHash];
+
+        // Find winning action (highest vote count)
+        uint256 maxVotes = 0;
+        uint256 winningIdx = 0;
+        for (uint256 i = 0; i < 5;) {
+            if (choices[i] > maxVotes) {
+                maxVotes = choices[i];
+                winningIdx = i;
+            }
+            unchecked { ++i; }
+        }
+
+        // Compute average position BPS for the winning action
+        // The key for position tracking is: keccak256(abi.encodePacked(assetHash, winningIdx))
+        bytes32 posKey = keccak256(abi.encodePacked(assetHash, winningIdx));
+        uint256 count = _positionBpsCount[roundId][posKey];
+        if (count > 0) {
+            avgPositionBps = _positionBpsSum[roundId][posKey] / count;
+        }
     }
 
     /// @notice Get round info
@@ -518,6 +607,178 @@ contract Governance is
     }
 
     // ============ Internal Helpers ============
+
+    /// @dev Internal tally screening — compute top N assets by vote count
+    /// @param roundId Round identifier
+    function _tallyScreening(bytes32 roundId) internal {
+        VotingRound storage round = _rounds[roundId];
+
+        // Must be past screening reveal end
+        if (block.timestamp < round.screeningRevealEnd) {
+            revert RoundNotInRevealPhase();
+        }
+
+        // Must not already be tallied
+        if (round.status == RoundStatus.ActionPhase) {
+            return; // Already tallied, idempotent
+        }
+
+        string[] storage allAssets = _allAssets[roundId];
+        uint256 totalAssets = allAssets.length;
+
+        // Determine how many to pick
+        uint256 topCount = totalAssets < TOP_N ? totalAssets : TOP_N;
+
+        // Selection sort: find top N by iterating N times, picking the max each time
+        // Use a bool array to mark already-selected indices
+        bool[] memory selected = new bool[](totalAssets);
+
+        for (uint256 t = 0; t < topCount;) {
+            uint256 maxVotes = 0;
+            uint256 maxIdx = 0;
+            bool found = false;
+
+            for (uint256 i = 0; i < totalAssets;) {
+                if (!selected[i]) {
+                    bytes32 h = keccak256(bytes(allAssets[i]));
+                    uint256 votes = _screeningVoteCounts[roundId][h];
+                    if (votes > maxVotes || !found) {
+                        maxVotes = votes;
+                        maxIdx = i;
+                        found = true;
+                    }
+                }
+                unchecked { ++i; }
+            }
+
+            selected[maxIdx] = true;
+            string memory assetName = allAssets[maxIdx];
+            _topAssets[roundId].push(assetName);
+            _isTopAsset[roundId][keccak256(bytes(assetName))] = true;
+
+            unchecked { ++t; }
+        }
+
+        round.status = RoundStatus.ActionPhase;
+
+        emit ScreeningTallied(roundId, topCount);
+    }
+
+    /// @dev Internal commit action logic
+    /// @param roundId Round identifier
+    /// @param assetHash Asset hash (keccak256(bytes(asset)))
+    /// @param commitHash Commit hash
+    /// @param sender Message sender
+    function _commitAction(bytes32 roundId, bytes32 assetHash, bytes32 commitHash, address sender) internal {
+        AgentInfo storage info = _agents[sender];
+        if (!info.registered) revert NotRegistered();
+        if (!info.votingEnabled) revert VotingNotEnabled();
+
+        VotingRound storage round = _rounds[roundId];
+
+        // Lazy tally: if screening reveal has ended but tally not done, auto-trigger
+        if (round.status != RoundStatus.ActionPhase) {
+            if (block.timestamp >= round.screeningRevealEnd) {
+                _tallyScreening(roundId);
+            } else {
+                revert ScreeningNotTallied();
+            }
+        }
+
+        // Check time: must be in action commit phase
+        if (block.timestamp < round.actionStart || block.timestamp >= round.actionEnd) {
+            revert RoundNotInCommitPhase();
+        }
+
+        // Check asset is in Top N
+        if (!_isTopAsset[roundId][assetHash]) {
+            revert AssetNotInTopN("");
+        }
+
+        // Check not already committed for this asset
+        if (_actionCommits[roundId][sender][assetHash] != bytes32(0)) {
+            revert AlreadyCommittedForAsset(assetHash);
+        }
+
+        _actionCommits[roundId][sender][assetHash] = commitHash;
+
+        emit ActionCommitted(roundId, sender, assetHash, commitHash);
+    }
+
+    /// @dev Internal reveal action logic
+    /// @param roundId Round identifier
+    /// @param asset Asset name
+    /// @param choice Action choice
+    /// @param positionBps Position in basis points
+    /// @param salt Salt for commit verification
+    /// @param sender Message sender
+    function _revealAction(
+        bytes32 roundId,
+        string calldata asset,
+        ActionChoice choice,
+        uint256 positionBps,
+        bytes32 salt,
+        address sender
+    ) internal {
+        AgentInfo storage info = _agents[sender];
+        if (!info.registered) revert NotRegistered();
+
+        VotingRound storage round = _rounds[roundId];
+
+        // Check time: must be in action reveal phase
+        if (block.timestamp < round.actionEnd || block.timestamp >= round.actionRevealEnd) {
+            revert RoundNotInRevealPhase();
+        }
+
+        bytes32 assetHash = keccak256(bytes(asset));
+
+        // Check asset is in Top N
+        if (!_isTopAsset[roundId][assetHash]) {
+            revert AssetNotInTopN(asset);
+        }
+
+        // Check not already revealed for this asset
+        if (_actionRevealed[roundId][sender][assetHash]) {
+            revert AlreadyRevealedForAsset(assetHash);
+        }
+
+        // Verify commit hash
+        bytes32 computedHash = keccak256(abi.encodePacked(asset, choice, positionBps, salt));
+        if (computedHash != _actionCommits[roundId][sender][assetHash]) {
+            revert CommitHashMismatch();
+        }
+
+        // Validate positionBps
+        if (positionBps > MAX_POSITION_BPS) {
+            revert PositionBpsExceedsMax(positionBps, MAX_POSITION_BPS);
+        }
+
+        // Mark revealed
+        _actionRevealed[roundId][sender][assetHash] = true;
+
+        // Record vote count
+        uint256 choiceIdx = uint256(choice);
+        unchecked {
+            ++_actionVoteCounts[roundId][assetHash][choiceIdx];
+        }
+
+        // Track position for averaging (keyed by assetHash + choiceIdx)
+        bytes32 posKey = keccak256(abi.encodePacked(assetHash, choiceIdx));
+        unchecked {
+            _positionBpsSum[roundId][posKey] += positionBps;
+            ++_positionBpsCount[roundId][posKey];
+        }
+
+        // Track participation
+        if (!_hasParticipated[roundId][sender]) {
+            _hasParticipated[roundId][sender] = true;
+            unchecked {
+                ++round.participantCount;
+            }
+        }
+
+        emit ActionRevealed(roundId, sender, asset, choice, positionBps);
+    }
 
     /// @dev Check if the given asset class string is one of the valid options
     /// @param assetClass The asset class to validate
