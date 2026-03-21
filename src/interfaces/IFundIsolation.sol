@@ -20,6 +20,7 @@ interface IFundIsolation {
     event TimelockUpdated(uint256 oldTimelock, uint256 newTimelock);
     event ManagerUpdated(bytes32 indexed poolId, address oldManager, address newManager);
     event FundIsolationInitialized(address token, address multisig, uint256 timelock);
+    event GovernanceSet(address indexed governance);
 
     // ============ Errors ============
     error PoolAlreadyExists(bytes32 poolId);
@@ -33,6 +34,7 @@ interface IFundIsolation {
     error TransferCancelled(uint256 proposalId);
     error ZeroAmount();
     error ZeroAddress();
+    error NotAuthorized();
     error CommunityVoteNotPassed(uint256 proposalId);
     error TimelockTooShort(uint256 minimum);
 
@@ -70,6 +72,7 @@ interface IFundIsolation {
     // ============ State Queries ============
     function token() external view returns (address);
     function multisig() external view returns (address);
+    function governance() external view returns (address);
     function timelock() external view returns (uint256);
     function getPool(bytes32 poolId) external view returns (Pool memory);
     function getPoolBalance(bytes32 poolId) external view returns (uint256);
@@ -88,6 +91,7 @@ interface IFundIsolation {
     function executeCrossPoolTransfer(uint256 proposalId) external;
     function cancelCrossPoolTransfer(uint256 proposalId) external;
     function updateTimelock(uint256 newTimelock) external;
+    function setGovernance(address _governance) external;
 
     // ============ UUPS ============
     function initialize(address _token, address _multisig, uint256 _timelock) external;

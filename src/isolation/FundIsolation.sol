@@ -23,9 +23,10 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     uint256 public timelock;
     mapping(bytes32 => Pool) private _pools;
     CrossPoolTransfer[] private _transfers;
+    address public governance; // V2: consumes one gap slot
 
     // --- Gap for upgrades ---
-    uint256[50] private _gap;
+    uint256[49] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -159,9 +160,18 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         emit CrossPoolTransferProposed(proposalId, fromPool, toPool, amount, executeAfter);
     }
 
-    /// @notice Mark a cross-pool transfer proposal as having passed community vote. Owner only (governance).
+    /// @notice Set the governance contract address. Only owner can call.
+    /// @param _governance The governance contract address
+    function setGovernance(address _governance) external onlyOwner {
+        if (_governance == address(0)) revert ZeroAddress();
+        governance = _governance;
+        emit GovernanceSet(_governance);
+    }
+
+    /// @notice Mark a cross-pool transfer proposal as having passed community vote. Owner or governance.
     /// @param proposalId The proposal to mark
-    function markCommunityVotePassed(uint256 proposalId) external onlyOwner {
+    function markCommunityVotePassed(uint256 proposalId) external {
+        if (msg.sender != governance && msg.sender != owner()) revert NotAuthorized();
         _transfers[proposalId].communityVotePassed = true;
     }
 
