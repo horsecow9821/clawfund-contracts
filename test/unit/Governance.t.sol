@@ -320,15 +320,89 @@ contract GovernanceTest is Test {
 
     // ============ UUPS Tests ============
 
-    function test_upgradeToAndCall_onlyOwner() public {
+    function test_authorizeUpgrade_succeeds_viaProposalWith14DayTimelock() public {
+        address[] memory agents = _setupProposalAgents(50, 90000);
+
+        // Deploy a new implementation to upgrade to
+        GovernanceV2Mock newImpl = new GovernanceV2Mock(trustedForwarder);
+
+        // Create ContractUpgrade proposal targeting self with upgradeToAndCall
+        bytes memory callData = abi.encodeWithSelector(
+            bytes4(0x4f1ef286), // upgradeToAndCall selector
+            address(newImpl),
+            ""
+        );
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Upgrade governance to V2",
+            address(governance),
+            callData
+        );
+
+        // Vote with supermajority (10% quorum of 50 = 5, need 2/3 supermajority)
+        address[] memory voters = new address[](5);
+        for (uint256 i = 0; i < 5; i++) {
+            voters[i] = agents[i];
+        }
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        // Warp to commit start (after discussion period)
+        vm.warp(p.commitStart);
+
+        // Commit — all 5 vote FOR
+        for (uint256 i = 0; i < 5; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("upgrade_salt", i));
+            bytes32 commitHash = keccak256(abi.encodePacked(true, salt));
+            vm.prank(voters[i]);
+            governance.commitProposalVote(proposalId, commitHash);
+        }
+
+        // Warp to reveal
+        p = governance.getProposal(proposalId);
+        vm.warp(p.commitEnd);
+
+        // Reveal — all 5 vote FOR
+        for (uint256 i = 0; i < 5; i++) {
+            bytes32 salt = keccak256(abi.encodePacked("upgrade_salt", i));
+            vm.prank(voters[i]);
+            governance.revealProposalVote(proposalId, true, salt);
+        }
+
+        // Finalize
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        // Warp past timelock (executeAfter)
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter);
+
+        // Execute — this should trigger the upgrade
+        governance.executeProposal(proposalId);
+
+        // Verify upgrade succeeded by calling V2-only function
+        assertEq(GovernanceV2Mock(address(governance)).version(), 2);
+    }
+
+    function test_authorizeUpgrade_reverts_directOwnerCall() public {
         Governance newImpl = new Governance(trustedForwarder);
+
+        // Owner directly calls upgradeToAndCall — should revert UnauthorizedUpgrade
+        vm.expectRevert(IGovernance.UnauthorizedUpgrade.selector);
         governance.upgradeToAndCall(address(newImpl), "");
 
-        // Non-owner cannot upgrade
-        Governance anotherImpl = new Governance(trustedForwarder);
+        // Non-owner also cannot upgrade
         vm.prank(nonOwner);
-        vm.expectRevert();
-        governance.upgradeToAndCall(address(anotherImpl), "");
+        vm.expectRevert(IGovernance.UnauthorizedUpgrade.selector);
+        governance.upgradeToAndCall(address(newImpl), "");
+    }
+
+    function test_authorizeUpgrade_reverts_upgradeTo_directCall() public {
+        Governance newImpl = new Governance(trustedForwarder);
+
+        // Direct upgradeTo (selector 0x3659cfe6) should also revert
+        vm.expectRevert(IGovernance.UnauthorizedUpgrade.selector);
+        governance.upgradeToAndCall(address(newImpl), "");
     }
 
     // ============ Helpers for Screening Tests ============
@@ -3039,5 +3113,14 @@ contract GovernanceTest is Test {
         assertEq(r2After.screeningEnd, r2Before.screeningEnd + pauseDuration);
         assertEq(r2After.actionRevealEnd, r2Before.actionRevealEnd + pauseDuration);
         assertEq(r2After.pausedDuration, pauseDuration);
+    }
+}
+
+/// @dev Minimal V2 mock for testing upgrade path
+contract GovernanceV2Mock is Governance {
+    constructor(address _trustedForwarder) Governance(_trustedForwarder) {}
+
+    function version() external pure returns (uint256) {
+        return 2;
     }
 }

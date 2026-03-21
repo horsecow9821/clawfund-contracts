@@ -110,9 +110,12 @@ contract Governance is
     // Pause timestamp for timeline compensation
     uint256 private _pauseStartedAt;
 
+    // Pending upgrade target (set by executeProposal, consumed by _authorizeUpgrade)
+    address private _pendingUpgradeTarget;
+
     // ============ Storage Gap ============
 
-    uint256[22] private __gap;
+    uint256[21] private __gap;
 
     // ============ Constructor ============
 
@@ -838,6 +841,27 @@ contract Governance is
         // Time check: must be past executeAfter
         if (block.timestamp < p.executeAfter) revert ProposalTimelockNotElapsed();
 
+        // Self-upgrade protection: verify 14-day minimum timelock
+        if (p.target == address(this) && p.callData.length >= 4) {
+            bytes memory cd = p.callData;
+            bytes4 sel;
+            assembly {
+                sel := mload(add(cd, 32)) // load first 4 bytes (after 32-byte length prefix)
+            }
+            if (sel == bytes4(0x3659cfe6) || sel == bytes4(0x4f1ef286)) {
+                // Verify 14-day minimum timelock from creation
+                if (p.executeAfter < p.createdAt + Constants.GOVERNANCE_SELF_UPGRADE_MIN_TIMELOCK) {
+                    revert InsufficientUpgradeTimelock();
+                }
+                // Extract new implementation address from callData (reuse cd)
+                address newImpl;
+                assembly {
+                    newImpl := mload(add(cd, 36)) // 32 (length prefix) + 4 (selector) = 36
+                }
+                _pendingUpgradeTarget = newImpl;
+            }
+        }
+
         // Set status to Executed before external call (CEI pattern)
         p.status = ProposalStatus.Executed;
 
@@ -1210,9 +1234,14 @@ contract Governance is
 
     // ============ Internal Overrides ============
 
-    /// @dev UUPS upgrade authorization — onlyOwner placeholder.
-    ///      Will be replaced in Task 11 with 14-day enforcement via governance proposal.
-    function _authorizeUpgrade(address) internal override onlyOwner {}
+    /// @dev UUPS upgrade authorization — only allows upgrades initiated via governance proposal
+    ///      with >= 14-day timelock. Direct calls to upgradeToAndCall are blocked.
+    function _authorizeUpgrade(address newImplementation) internal override {
+        if (newImplementation != _pendingUpgradeTarget || _pendingUpgradeTarget == address(0)) {
+            revert UnauthorizedUpgrade();
+        }
+        _pendingUpgradeTarget = address(0); // Clear after use
+    }
 
     /// @dev Override _msgSender to resolve ERC2771 vs Context ambiguity
     function _msgSender()

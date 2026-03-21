@@ -176,6 +176,8 @@ interface IGovernance {
     error ProposalRevealNotStarted();
     error ProposalRevealEnded();
     error ProposalNotFinalized();
+    error UnauthorizedUpgrade();
+    error InsufficientUpgradeTimelock();
 
     // ============ Agent 管理 ============
 
