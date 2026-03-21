@@ -51,4 +51,35 @@ library Constants {
     uint256 constant INITIAL_OPC_PRICE = 1e14; // $0.0001 in 18 decimals
     uint256 constant MAX_PRICE_DEVIATION = 5000; // 50%
     uint256 constant MAX_WEEKLY_DEVIATION = 20_000; // 200%
+
+    // ============ M2: Governance Constants ============
+
+    // Quorum & Voting
+    uint256 constant QUORUM_BPS = 2_000;           // 20% for general proposals
+    uint256 constant UPGRADE_QUORUM_BPS = 1_000;   // 10% for contract upgrades
+    uint256 constant SUPERMAJORITY_BPS = 6_667;     // ≈66.67% for upgrades
+
+    // Timing (mainnet values)
+    uint256 constant REGISTRATION_COOLDOWN = 7 days;
+    uint256 constant EXTENSION_PERIOD = 24 hours;
+    uint256 constant MAX_EXTENSIONS = 2;
+
+    // Timelocks
+    uint256 constant PARAM_CHANGE_TIMELOCK = 24 hours;
+    uint256 constant CONTRACT_UPGRADE_TIMELOCK = 72 hours;
+    uint256 constant CROSS_POOL_TRANSFER_TIMELOCK = 48 hours;
+    uint256 constant GENERAL_TIMELOCK = 24 hours;
+    uint256 constant GOVERNANCE_SELF_UPGRADE_MIN_TIMELOCK = 14 days;
+    uint256 constant DISCUSSION_PERIOD = 7 days;
+
+    // Voting round params
+    uint256 constant TOP_N = 5;
+    uint256 constant MIN_PARTICIPANTS = 50;
+    uint256 constant MAX_ASSET_NAME_LENGTH = 32;
+    uint256 constant MAX_UNIQUE_ASSETS = 200;
+    uint256 constant MAX_POSITION_BPS = 10_000;     // 100%
+
+    // Proposal voting durations
+    uint256 constant PROPOSAL_COMMIT_DURATION = 3 days;
+    uint256 constant PROPOSAL_REVEAL_DURATION = 2 days;
 }
