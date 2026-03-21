@@ -2685,4 +2685,359 @@ contract GovernanceTest is Test {
         assertTrue(governance.isProposalTarget(airdropVesting));
         assertTrue(governance.isProposalTarget(fundIsolation));
     }
+
+    // ============ Emergency Pause Tests ============
+
+    function test_emergencyPause_byMaintainerMultisig_succeeds() public {
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.EmergencyPaused(maintainerMultisig);
+
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        assertTrue(governance.paused());
+    }
+
+    function test_emergencyPause_reverts_notMaintainerMultisig() public {
+        vm.prank(nonOwner);
+        vm.expectRevert(IGovernance.NotMaintainerMultisig.selector);
+        governance.emergencyPause();
+    }
+
+    function test_pause_blocksCommitScreening() public {
+        _registerAndEnableAgent(agent1);
+        bytes32 roundId = _createStandardRound();
+
+        IGovernance.VotingRound memory round = governance.getRound(roundId);
+        vm.warp(round.screeningStart);
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        bytes32 commitHash = keccak256(abi.encodePacked("BTC/USDT", keccak256("salt")));
+
+        vm.prank(agent1);
+        vm.expectRevert(); // EnforcedPause from PausableUpgradeable
+        governance.commitScreening(roundId, commitHash);
+    }
+
+    function test_pause_blocksCommitProposalVote() public {
+        address[] memory agents = _setupProposalAgents(5, 40000);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Test pause blocks commit",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t_pause")))
+        );
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        bytes32 commitHash = keccak256(abi.encodePacked(true, keccak256("salt")));
+
+        vm.prank(agents[1]);
+        vm.expectRevert(); // EnforcedPause
+        governance.commitProposalVote(proposalId, commitHash);
+    }
+
+    function test_pause_blocksExecuteProposal() public {
+        address[] memory agents = _setupProposalAgents(50, 41000);
+
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t_exec")));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Execute pause test",
+            address(governance),
+            callData
+        );
+
+        // Vote
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter);
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        vm.expectRevert(); // EnforcedPause
+        governance.executeProposal(proposalId);
+    }
+
+    function test_pause_allowsViewFunctions() public {
+        _registerAndEnableAgent(agent1);
+        bytes32 roundId = _createStandardRound();
+
+        // Create a proposal
+        vm.prank(agent1);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.General,
+            "View test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t_view")))
+        );
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // View functions should still work
+        governance.getRound(roundId);
+        governance.getProposal(proposalId);
+        governance.isRegistered(agent1);
+        governance.isVotingEnabled(agent1);
+        governance.getAgentInfo(agent1);
+        governance.totalRegisteredAgents();
+        governance.totalVotingAgents();
+        governance.getActiveRoundIds();
+        governance.getActiveProposalIds();
+    }
+
+    function test_pause_allowsClaimVoteCredit() public {
+        address[] memory agents = _registerAndEnableNAgents(50, 42000);
+        bytes32 roundId = keccak256("claim_during_pause_round");
+        _completeFullRound(roundId, agents);
+        governance.finalizeRound(roundId);
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // claimVoteCredit should still work during pause
+        vm.prank(agents[0]);
+        governance.claimVoteCredit(roundId);
+
+        IGovernance.AgentInfo memory info = governance.getAgentInfo(agents[0]);
+        assertEq(info.totalVotes, 1);
+    }
+
+    function test_pause_allowsEnableDisableVoting() public {
+        governance.registerAgent(agent1);
+        vm.warp(block.timestamp + Constants.REGISTRATION_COOLDOWN + 1);
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // enableVoting should work during pause
+        vm.prank(agent1);
+        governance.enableVoting();
+        assertTrue(governance.isVotingEnabled(agent1));
+
+        // disableVoting should work during pause
+        vm.prank(agent1);
+        governance.disableVoting();
+        assertFalse(governance.isVotingEnabled(agent1));
+    }
+
+    function test_pause_allowsFinalizeProposal() public {
+        address[] memory agents = _setupProposalAgents(50, 43000);
+
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t_fin")));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Finalize during pause",
+            address(governance),
+            callData
+        );
+
+        // Vote
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+
+        // Pause before finalizing
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // finalizeProposal should work during pause (no whenNotPaused)
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Passed);
+    }
+
+    function test_unpause_byOwner_succeeds() public {
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+        assertTrue(governance.paused());
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.EmergencyUnpaused(owner);
+
+        governance.unpause();
+
+        assertFalse(governance.paused());
+    }
+
+    function test_unpause_compensatesActiveRoundTimelines() public {
+        // Register agents and create a round
+        _registerAndEnableAgent(agent1);
+        bytes32 roundId = _createStandardRound();
+
+        IGovernance.VotingRound memory roundBefore = governance.getRound(roundId);
+
+        // Record original deadlines
+        uint256 origScreeningEnd = roundBefore.screeningEnd;
+        uint256 origScreeningRevealEnd = roundBefore.screeningRevealEnd;
+        uint256 origActionStart = roundBefore.actionStart;
+        uint256 origActionEnd = roundBefore.actionEnd;
+        uint256 origActionRevealEnd = roundBefore.actionRevealEnd;
+
+        // Warp to screening start so the round is active
+        vm.warp(roundBefore.screeningStart);
+
+        // Emergency pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // Warp 2 hours (pause duration)
+        uint256 pauseDuration = 2 hours;
+        vm.warp(block.timestamp + pauseDuration);
+
+        // Unpause
+        governance.unpause();
+
+        // Verify all round deadlines extended by pauseDuration
+        IGovernance.VotingRound memory roundAfter = governance.getRound(roundId);
+        assertEq(roundAfter.screeningEnd, origScreeningEnd + pauseDuration);
+        assertEq(roundAfter.screeningRevealEnd, origScreeningRevealEnd + pauseDuration);
+        assertEq(roundAfter.actionStart, origActionStart + pauseDuration);
+        assertEq(roundAfter.actionEnd, origActionEnd + pauseDuration);
+        assertEq(roundAfter.actionRevealEnd, origActionRevealEnd + pauseDuration);
+        assertEq(roundAfter.pausedDuration, pauseDuration);
+    }
+
+    function test_unpause_compensatesActiveProposalTimelines() public {
+        address[] memory agents = _setupProposalAgents(5, 44000);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Pause compensation test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t_comp")))
+        );
+
+        IGovernance.Proposal memory pBefore = governance.getProposal(proposalId);
+        uint256 origCommitEnd = pBefore.commitEnd;
+        uint256 origRevealEnd = pBefore.revealEnd;
+        uint256 origExecuteAfter = pBefore.executeAfter;
+
+        // Emergency pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // Warp 3 hours
+        uint256 pauseDuration = 3 hours;
+        vm.warp(block.timestamp + pauseDuration);
+
+        // Unpause
+        governance.unpause();
+
+        // Verify proposal deadlines extended
+        IGovernance.Proposal memory pAfter = governance.getProposal(proposalId);
+        assertEq(pAfter.commitEnd, origCommitEnd + pauseDuration);
+        assertEq(pAfter.revealEnd, origRevealEnd + pauseDuration);
+        assertEq(pAfter.executeAfter, origExecuteAfter + pauseDuration);
+    }
+
+    function test_unpause_compensatesDiscussionProposalCommitStart() public {
+        address[] memory agents = _setupProposalAgents(5, 45000);
+
+        // Create ContractUpgrade proposal (starts in Discussion)
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Discussion pause test",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory pBefore = governance.getProposal(proposalId);
+        assertTrue(pBefore.status == IGovernance.ProposalStatus.Discussion);
+        uint256 origCommitStart = pBefore.commitStart;
+
+        // Emergency pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // Warp 1 hour
+        uint256 pauseDuration = 1 hours;
+        vm.warp(block.timestamp + pauseDuration);
+
+        // Unpause
+        governance.unpause();
+
+        // commitStart should also be extended for Discussion proposals
+        IGovernance.Proposal memory pAfter = governance.getProposal(proposalId);
+        assertEq(pAfter.commitStart, origCommitStart + pauseDuration);
+    }
+
+    function test_unpause_revertsForNonOwner() public {
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        vm.prank(nonOwner);
+        vm.expectRevert(); // OwnableUnauthorizedAccount
+        governance.unpause();
+    }
+
+    function test_unpause_compensatesMultipleActiveRounds() public {
+        // Create two active rounds
+        bytes32 roundId1 = keccak256("pause_round_1");
+        bytes32 roundId2 = keccak256("pause_round_2");
+
+        uint256 start = block.timestamp + 100 hours;
+        governance.createRound(roundId1, "crypto", start, 4 hours, 2 hours, 4 hours);
+        governance.createRound(roundId2, "us_stock", start, 4 hours, 2 hours, 4 hours);
+
+        IGovernance.VotingRound memory r1Before = governance.getRound(roundId1);
+        IGovernance.VotingRound memory r2Before = governance.getRound(roundId2);
+
+        // Pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        uint256 pauseDuration = 4 hours;
+        vm.warp(block.timestamp + pauseDuration);
+
+        // Unpause
+        governance.unpause();
+
+        // Both rounds should be compensated
+        IGovernance.VotingRound memory r1After = governance.getRound(roundId1);
+        IGovernance.VotingRound memory r2After = governance.getRound(roundId2);
+
+        assertEq(r1After.screeningEnd, r1Before.screeningEnd + pauseDuration);
+        assertEq(r1After.actionRevealEnd, r1Before.actionRevealEnd + pauseDuration);
+        assertEq(r1After.pausedDuration, pauseDuration);
+
+        assertEq(r2After.screeningEnd, r2Before.screeningEnd + pauseDuration);
+        assertEq(r2After.actionRevealEnd, r2Before.actionRevealEnd + pauseDuration);
+        assertEq(r2After.pausedDuration, pauseDuration);
+    }
 }

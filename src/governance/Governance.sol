@@ -107,9 +107,12 @@ contract Governance is
     // Active proposal tracking (for pause compensation in Task 10)
     uint256[] private _activeProposalIds;
 
+    // Pause timestamp for timeline compensation
+    uint256 private _pauseStartedAt;
+
     // ============ Storage Gap ============
 
-    uint256[23] private __gap;
+    uint256[22] private __gap;
 
     // ============ Constructor ============
 
@@ -916,17 +919,57 @@ contract Governance is
         return _activeProposalIds;
     }
 
-    // ============ Emergency Pause Stubs (External) ============
-    // TODO: Implement in Task 12
+    // ============ Emergency Pause (External) ============
 
-    /// @notice Emergency pause — stub, to be implemented
+    /// @notice Emergency pause — only callable by maintainer multisig (3/5)
+    /// @dev Records pause start time for timeline compensation on unpause.
+    ///      All write operations with whenNotPaused are blocked during pause.
     function emergencyPause() external {
-        revert("NOT_IMPLEMENTED");
+        if (_msgSender() != maintainerMultisig) revert NotMaintainerMultisig();
+
+        _pauseStartedAt = block.timestamp;
+        _pause();
+
+        emit EmergencyPaused(_msgSender());
     }
 
-    /// @notice Unpause — stub, to be implemented
-    function unpause() external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Unpause — only callable by owner after community ratification
+    /// @dev Compensates all active round and proposal timelines by the paused duration.
+    ///      Extends deadlines so participants don't lose voting windows due to pause.
+    function unpause() external onlyOwner {
+        uint256 pausedDuration = block.timestamp - _pauseStartedAt;
+
+        // Compensate active round timelines
+        uint256 roundLen = _activeRoundIds.length;
+        for (uint256 i = 0; i < roundLen;) {
+            VotingRound storage round = _rounds[_activeRoundIds[i]];
+            round.screeningEnd += pausedDuration;
+            round.screeningRevealEnd += pausedDuration;
+            round.actionStart += pausedDuration;
+            round.actionEnd += pausedDuration;
+            round.actionRevealEnd += pausedDuration;
+            round.pausedDuration += pausedDuration;
+            unchecked { ++i; }
+        }
+
+        // Compensate active proposal timelines
+        uint256 proposalLen = _activeProposalIds.length;
+        for (uint256 i = 0; i < proposalLen;) {
+            Proposal storage p = _proposals[_activeProposalIds[i]];
+            // Extend commitStart only if proposal is still in Discussion phase
+            if (p.status == ProposalStatus.Discussion) {
+                p.commitStart += pausedDuration;
+            }
+            p.commitEnd += pausedDuration;
+            p.revealEnd += pausedDuration;
+            p.executeAfter += pausedDuration;
+            unchecked { ++i; }
+        }
+
+        _pauseStartedAt = 0;
+        _unpause();
+
+        emit EmergencyUnpaused(_msgSender());
     }
 
     // ============ Internal Helpers ============
