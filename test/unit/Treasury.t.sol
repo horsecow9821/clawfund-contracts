@@ -594,4 +594,186 @@ contract TreasuryTest is Test {
         emit ITreasury.AnnualBudgetReset(2, expectedBudget);
         treasury.resetAnnualBudget();
     }
+
+    // ============ Initialize Validation Tests ============
+
+    function test_initialize_revertsZeroToken() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = signer2;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(ITreasury.ZeroAddress.selector);
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(0), address(fundIsolation), _signers, 2))
+        );
+    }
+
+    function test_initialize_revertsZeroFundIsolation() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = signer2;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(ITreasury.ZeroAddress.selector);
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(0), _signers, 2))
+        );
+    }
+
+    function test_initialize_revertsTooFewSigners() public {
+        address[] memory _signers = new address[](1);
+        _signers[0] = signer1;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.MinimumSignersRequired.selector, 2));
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), _signers, 1))
+        );
+    }
+
+    function test_initialize_revertsThresholdZero() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = signer2;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 0, 2));
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), _signers, 0))
+        );
+    }
+
+    function test_initialize_revertsThresholdTooHigh() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = signer2;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 3, 2));
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), _signers, 3))
+        );
+    }
+
+    function test_initialize_revertsZeroAddressSigner() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = address(0);
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(ITreasury.ZeroAddress.selector);
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), _signers, 2))
+        );
+    }
+
+    function test_initialize_revertsDuplicateSigner() public {
+        address[] memory _signers = new address[](2);
+        _signers[0] = signer1;
+        _signers[1] = signer1;
+
+        Treasury impl = new Treasury();
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.SignerAlreadyExists.selector, signer1));
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(Treasury.initialize, (address(token), address(fundIsolation), _signers, 2))
+        );
+    }
+
+    // ============ Execution Boundary Tests ============
+
+    function test_executeSpending_atExactTimelockBoundary() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+
+        // Warp to exact executeAfter (boundary: `<` check, so AT boundary should succeed)
+        vm.warp(proposal.executeAfter);
+        treasury.executeSpending(proposalId);
+
+        assertEq(uint8(treasury.getProposal(proposalId).status), uint8(ITreasury.ProposalStatus.Executed));
+    }
+
+    function test_executeSpending_atExactExpiryBoundary() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+
+        // Warp to exact expiresAt (boundary: `>` check, so AT boundary should succeed)
+        vm.warp(proposal.expiresAt);
+        treasury.executeSpending(proposalId);
+
+        assertEq(uint8(treasury.getProposal(proposalId).status), uint8(ITreasury.ProposalStatus.Executed));
+    }
+
+    // ============ Signer Swap-and-Pop Tests ============
+
+    function test_removeSigner_removesFirstSigner() public {
+        // Remove signer1 (index 0): should swap with last element
+        treasury.removeSigner(signer1);
+
+        assertFalse(treasury.isSigner(signer1));
+        assertEq(treasury.signerCount(), 2);
+        // After swap: signer3 moved to index 0, signer2 at index 1
+        assertTrue(treasury.isSigner(signer2));
+        assertTrue(treasury.isSigner(signer3));
+    }
+
+    function test_removeSigner_removesMiddleSigner() public {
+        // Remove signer2 (index 1): should swap with last element
+        treasury.removeSigner(signer2);
+
+        assertFalse(treasury.isSigner(signer2));
+        assertEq(treasury.signerCount(), 2);
+        assertTrue(treasury.isSigner(signer1));
+        assertTrue(treasury.isSigner(signer3));
+    }
+
+    function test_executeSpending_withExactThresholdSignatures() public {
+        // threshold is 2, get exactly 2 signatures (proposer + 1)
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // sigCount == threshold (2 == 2), should succeed
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+        assertEq(uint8(treasury.getProposal(proposalId).status), uint8(ITreasury.ProposalStatus.Executed));
+    }
+
+    function test_executeSpending_revertsOneBelowTimelockBoundary() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        ITreasury.SpendingProposal memory proposal = treasury.getProposal(proposalId);
+
+        // 1 second before executeAfter
+        vm.warp(proposal.executeAfter - 1);
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.ProposalNotReady.selector, proposal.executeAfter));
+        treasury.executeSpending(proposalId);
+    }
 }

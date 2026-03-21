@@ -3,20 +3,12 @@ pragma solidity ^0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {IFounderVesting} from "../interfaces/IFounderVesting.sol";
 
 /// @title FounderVesting - Founder Token Vesting
 /// @notice 1-year cliff + 12-month linear vesting for founder allocation (100M OPC)
-contract FounderVesting {
+contract FounderVesting is IFounderVesting {
     using SafeERC20 for IERC20;
-
-    // --- Errors ---
-    error NotBeneficiary();
-    error CliffNotReached(uint256 cliffEnd, uint256 currentTime);
-    error NothingToRelease();
-    error ZeroAddress();
-
-    // --- Events ---
-    event TokensReleased(address indexed beneficiary, uint256 amount);
 
     // --- Immutables ---
     IERC20 public immutable token;

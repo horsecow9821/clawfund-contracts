@@ -12,6 +12,7 @@ interface ITreasury {
     event SignerAdded(address indexed signer);
     event SignerRemoved(address indexed signer);
     event ThresholdUpdated(uint256 oldThreshold, uint256 newThreshold);
+    event TreasuryInitialized(address token, address fundIsolation, uint256 threshold, uint256 signerCount);
 
     // ============ Errors ============
     error NotSigner();

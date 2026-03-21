@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IOPCToken} from "./IOPCToken.sol";
+
 /// @title IBurnManager - Dynamic Burn Rate Manager Interface
 /// @notice 5-tier dynamic burn rate based on circulating supply
 interface IBurnManager {
@@ -25,7 +27,7 @@ interface IBurnManager {
     // ============ State Queries ============
     function RATE_DENOMINATOR() external view returns (uint256);
     function MIN_BURN_RATE() external view returns (uint256);
-    function token() external view returns (address);
+    function token() external view returns (IOPCToken);
     function governance() external view returns (address);
     function totalBurned() external view returns (uint256);
     function getTiers() external view returns (BurnTier[5] memory);

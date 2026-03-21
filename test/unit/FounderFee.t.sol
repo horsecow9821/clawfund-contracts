@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {OPCToken} from "../../src/token/OPCToken.sol";
 import {FounderFee} from "../../src/fee/FounderFee.sol";
+import {IFounderFee} from "../../src/interfaces/IFounderFee.sol";
 import {Constants} from "../../src/libraries/Constants.sol";
 
 contract FounderFeeTest is Test {
@@ -72,7 +73,7 @@ contract FounderFeeTest is Test {
 
     function test_receiveFee_revertsZeroFee() public {
         vm.prank(alice);
-        vm.expectRevert(FounderFee.ZeroAmount.selector);
+        vm.expectRevert(IFounderFee.ZeroAmount.selector);
         founderFee.receiveFee(0, keccak256("TEST"));
     }
 
@@ -85,7 +86,7 @@ contract FounderFeeTest is Test {
 
         vm.prank(alice);
         vm.expectEmit(true, true, true, true);
-        emit FounderFee.FeeReceived(alice, expectedAmount, keccak256("M3_TASK"));
+        emit IFounderFee.FeeReceived(alice, expectedAmount, keccak256("M3_TASK"));
         founderFee.receiveFee(totalFee, keccak256("M3_TASK"));
     }
 
@@ -107,7 +108,7 @@ contract FounderFeeTest is Test {
     }
 
     function test_withdraw_revertsIfNoBalance() public {
-        vm.expectRevert(FounderFee.ZeroAmount.selector);
+        vm.expectRevert(IFounderFee.ZeroAmount.selector);
         founderFee.withdraw();
     }
 
@@ -121,7 +122,7 @@ contract FounderFeeTest is Test {
         founderFee.receiveFee(totalFee, keccak256("TEST"));
 
         vm.expectEmit(true, true, true, true);
-        emit FounderFee.FeeWithdrawn(founderWallet, feeAmount);
+        emit IFounderFee.FeeWithdrawn(founderWallet, feeAmount);
         founderFee.withdraw();
     }
 
@@ -168,12 +169,23 @@ contract FounderFeeTest is Test {
     }
 
     function test_constructor_revertsZeroToken() public {
-        vm.expectRevert(FounderFee.ZeroAddress.selector);
+        vm.expectRevert(IFounderFee.ZeroAddress.selector);
         new FounderFee(address(0), founderWallet);
     }
 
     function test_constructor_revertsZeroWallet() public {
-        vm.expectRevert(FounderFee.ZeroAddress.selector);
+        vm.expectRevert(IFounderFee.ZeroAddress.selector);
         new FounderFee(address(token), address(0));
+    }
+
+    function test_receiveFee_revertsWhenFounderAmountRoundsToZero() public {
+        // totalFee = 199 wei → founderAmount = 199 * 50 / 10000 = 0
+        vm.prank(alice);
+        vm.expectRevert(IFounderFee.ZeroAmount.selector);
+        founderFee.receiveFee(199, keccak256("TEST"));
+    }
+
+    function test_feeBySource_returnsZeroForUnusedSource() public view {
+        assertEq(founderFee.feeBySource(keccak256("UNUSED")), 0);
     }
 }

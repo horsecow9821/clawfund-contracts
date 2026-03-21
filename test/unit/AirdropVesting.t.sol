@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {OPCToken} from "../../src/token/OPCToken.sol";
+import {IOPCToken} from "../../src/interfaces/IOPCToken.sol";
 import {FundIsolation} from "../../src/isolation/FundIsolation.sol";
 import {AirdropVesting} from "../../src/vesting/AirdropVesting.sol";
 import {IAirdropVesting} from "../../src/interfaces/IAirdropVesting.sol";
@@ -160,7 +161,7 @@ contract AirdropVestingTest is Test {
 
         // Verify OPCToken reverts
         vm.prank(alice);
-        vm.expectRevert(OPCToken.TransferRestricted.selector);
+        vm.expectRevert(IOPCToken.TransferRestricted.selector);
         token.transfer(bob, moreThanInstant);
     }
 
@@ -651,5 +652,284 @@ contract AirdropVestingTest is Test {
 
         alloc = airdropVesting.getAllocation(alice);
         assertEq(uint256(alloc.phase), uint256(IAirdropVesting.ReleasePhase.FullyVested));
+    }
+
+    // ================================================================
+    // Coverage gap: recordVote for non-allocated user
+    // ================================================================
+    function test_recordVote_revertsIfNotAllocated() public {
+        vm.prank(voteOracle);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
+        airdropVesting.recordVote(bob);
+    }
+
+    // ================================================================
+    // Coverage gap: recordActivity for non-allocated user
+    // ================================================================
+    function test_recordActivity_revertsIfNotAllocated() public {
+        vm.prank(voteOracle);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
+        airdropVesting.recordActivity(bob);
+    }
+
+    // ================================================================
+    // Coverage gap: freezeAccount for non-allocated user
+    // ================================================================
+    function test_freezeAccount_revertsIfNotAllocated() public {
+        vm.prank(freezeManager);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
+        airdropVesting.freezeAccount(bob, "sybil");
+    }
+
+    // ================================================================
+    // Coverage gap: unfreezeAccount for non-allocated user
+    // ================================================================
+    function test_unfreezeAccount_revertsIfNotAllocated() public {
+        vm.prank(freezeManager);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
+        airdropVesting.unfreezeAccount(bob);
+    }
+
+    // ================================================================
+    // Coverage gap: withdraw for non-allocated user
+    // ================================================================
+    function test_withdraw_revertsIfNotAllocated() public {
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
+        airdropVesting.withdraw();
+    }
+
+    // ================================================================
+    // Coverage gap: Phase Instant → ActiveGate (activity only, no votes)
+    // ================================================================
+    function test_phase_activeGateWithoutVotes() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        // Record 30 active days WITHOUT any votes
+        for (uint256 i = 0; i < Constants.AIRDROP_REQUIRED_ACTIVE_DAYS; i++) {
+            vm.prank(voteOracle);
+            airdropVesting.recordActivity(alice);
+            vm.warp(block.timestamp + 1 days);
+        }
+
+        // Phase should be ActiveGate (not VotingGate, not FullyVested)
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
+        assertEq(uint256(alloc.phase), uint256(IAirdropVesting.ReleasePhase.ActiveGate));
+
+        // Should have instant + active unlocked (20% + 50% = 70%), but NOT voting (30%)
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+        uint256 active = total * Constants.AIRDROP_ACTIVE_RELEASE / Constants.BASIS_POINTS;
+        uint256 transferable = instant + active;
+
+        assertTrue(airdropVesting.checkTransfer(alice, transferable));
+        assertFalse(airdropVesting.checkTransfer(alice, transferable + 1));
+    }
+
+    // ================================================================
+    // Coverage gap: recordVote beyond REQUIRED_VOTES (4th vote)
+    // ================================================================
+    function test_recordVote_beyondRequiredVotes_noMilestoneEvent() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        // Record 3 votes (reach milestone)
+        vm.startPrank(voteOracle);
+        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice);
+
+        // 4th vote: should not revert, voteCount increments but no milestone
+        airdropVesting.recordVote(alice);
+        vm.stopPrank();
+
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
+        assertEq(alloc.voteCount, 4);
+    }
+
+    // ================================================================
+    // Coverage gap: recordActivity beyond REQUIRED_ACTIVE_DAYS
+    // ================================================================
+    function test_recordActivity_beyondRequiredDays_noMilestoneEvent() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        // Record 30 days (reach milestone)
+        for (uint256 i = 0; i < Constants.AIRDROP_REQUIRED_ACTIVE_DAYS; i++) {
+            vm.prank(voteOracle);
+            airdropVesting.recordActivity(alice);
+            vm.warp(block.timestamp + 1 days);
+        }
+
+        // 31st day: should not revert, count increments but no milestone
+        vm.prank(voteOracle);
+        airdropVesting.recordActivity(alice);
+
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
+        assertEq(alloc.activeDayCount, 31);
+    }
+
+    // ================================================================
+    // Coverage gap: isTransferable when frozen
+    // ================================================================
+    function test_isTransferable_returnsFalse_whenFrozen() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        vm.prank(freezeManager);
+        airdropVesting.freezeAccount(alice, "sybil");
+
+        assertFalse(airdropVesting.isTransferable(alice, 1));
+    }
+
+    // ================================================================
+    // Coverage gap: isTransferable when balance < unreleased
+    // ================================================================
+    function test_isTransferable_returnsFalse_whenBalanceBelowUnreleased() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+
+        // Transfer all of alice's transferable (instant) to bob
+        vm.prank(alice);
+        token.transfer(bob, instant);
+
+        // Now alice's balance = total - instant = unreleased
+        // Transferring 1 more should return false (balance == unreleased, so transferable = 0)
+        assertFalse(airdropVesting.isTransferable(alice, 1));
+    }
+
+    // ================================================================
+    // Coverage gap: checkTransfer when balance < unreleased
+    // ================================================================
+    function test_checkTransfer_returnsFalse_whenBalanceBelowUnreleased() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+
+        // Transfer all transferable away
+        vm.prank(alice);
+        token.transfer(bob, instant);
+
+        // Alice balance = total - instant = unreleased
+        // Burn some of alice's tokens to make balance < unreleased
+        uint256 burnAmount = 1; // Just 1 wei via direct burn
+        vm.prank(alice);
+        token.burn(burnAmount);
+
+        // Now balance < unreleased
+        assertFalse(airdropVesting.checkTransfer(alice, 1));
+    }
+
+    // ================================================================
+    // Coverage gap: getAllocation for non-allocated user
+    // ================================================================
+    function test_getAllocation_returnsEmptyForNonAllocated() public view {
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(bob);
+        assertEq(alloc.totalAmount, 0);
+        assertEq(alloc.released, 0);
+    }
+
+    // ================================================================
+    // Coverage gap: isTransferable for non-airdrop user
+    // ================================================================
+    function test_isTransferable_returnsTrue_forNonAirdropUser() public view {
+        assertTrue(airdropVesting.isTransferable(bob, 1_000_000 * 1e18));
+    }
+
+    // ================================================================
+    // Coverage gap: getTierInfo reverts for invalid tier
+    // ================================================================
+    function test_getTierInfo_revertsInvalidTier() public {
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.InvalidTier.selector, uint8(3)));
+        airdropVesting.getTierInfo(3);
+    }
+
+    // ================================================================
+    // Coverage gap: withdraw after votes unlock more
+    // ================================================================
+    function test_withdraw_afterVotesUnlockMore() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+        uint256 voting = total * Constants.AIRDROP_VOTING_RELEASE / Constants.BASIS_POINTS;
+
+        // First withdraw: instant only
+        vm.prank(alice);
+        uint256 amount1 = airdropVesting.withdraw();
+        assertEq(amount1, instant);
+
+        // Record 3 votes
+        vm.startPrank(voteOracle);
+        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice);
+        vm.stopPrank();
+
+        // Second withdraw: voting amount
+        vm.prank(alice);
+        uint256 amount2 = airdropVesting.withdraw();
+        assertEq(amount2, voting);
+    }
+
+    // ================================================================
+    // Coverage gap: initialize reverts with zero token
+    // ================================================================
+    function test_initialize_revertsZeroToken() public {
+        AirdropVesting impl = new AirdropVesting();
+        vm.expectRevert(IAirdropVesting.ZeroAddress.selector);
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(AirdropVesting.initialize, (address(0), freezeManager))
+        );
+    }
+
+    // ================================================================
+    // Coverage gap: initialize reverts with zero freezeManager
+    // ================================================================
+    function test_initialize_revertsZeroFreezeManager() public {
+        AirdropVesting impl = new AirdropVesting();
+        vm.expectRevert(IAirdropVesting.ZeroAddress.selector);
+        new ERC1967Proxy(
+            address(impl),
+            abi.encodeCall(AirdropVesting.initialize, (address(token), address(0)))
+        );
+    }
+
+    // ================================================================
+    // Coverage gap: claimableAmount returns 0 for non-allocated user
+    // ================================================================
+    function test_claimableAmount_returnsZero_forNonAllocated() public view {
+        assertEq(airdropVesting.claimableAmount(bob), 0);
+    }
+
+    // ================================================================
+    // Coverage gap: isTransferable when balance strictly < unreleased
+    // ================================================================
+    function test_isTransferable_returnsFalse_whenBalanceStrictlyBelowUnreleased() public {
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0);
+
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+
+        // Transfer all transferable tokens out
+        vm.prank(alice);
+        token.transfer(bob, instant);
+
+        // Burn 1 token to make balance < unreleased
+        vm.prank(alice);
+        token.burn(1);
+
+        // balance = total - instant - 1, unreleased = total - instant
+        // balance < unreleased, so isTransferable returns false
+        assertFalse(airdropVesting.isTransferable(alice, 0));
     }
 }

@@ -3,20 +3,12 @@ pragma solidity ^0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {IFounderFee} from "../interfaces/IFounderFee.sol";
 
-/// @title FounderFee - LLC Maintenance Fee Receiver
-/// @notice Receives 0.5% of all transaction fees for LLC operational costs
-contract FounderFee {
+/// @title FounderFee - Operational Maintenance Fee Receiver
+/// @notice Receives 0.5% of all transaction fees for operational maintenance costs
+contract FounderFee is IFounderFee {
     using SafeERC20 for IERC20;
-
-    // --- Errors ---
-    error ZeroAmount();
-    error WithdrawFailed();
-    error ZeroAddress();
-
-    // --- Events ---
-    event FeeReceived(address indexed from, uint256 amount, bytes32 indexed source);
-    event FeeWithdrawn(address indexed to, uint256 amount);
 
     // --- Constants ---
     uint256 public constant FEE_RATE = 50; // 0.5%
@@ -68,11 +60,14 @@ contract FounderFee {
     }
 
     /// @notice Get pending balance available for withdrawal
+    /// @return The amount of tokens available to withdraw
     function pendingBalance() external view returns (uint256) {
         return token.balanceOf(address(this));
     }
 
     /// @notice Get accumulated fees for a specific source
+    /// @param source The source identifier to query
+    /// @return The accumulated fee amount for the given source
     function feeBySource(bytes32 source) external view returns (uint256) {
         return _feeBySource[source];
     }

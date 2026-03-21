@@ -92,12 +92,12 @@ contract BurnManagerTest is Test {
         token.approve(address(burnManager), feeAmount);
 
         vm.expectEmit(true, true, true, true);
-        emit BurnManager.FeeBurned(alice, feeAmount, burnAmount, 1000);
+        emit IBurnManager.FeeBurned(alice, feeAmount, burnAmount, 1000);
         burnManager.burnFee(alice, feeAmount);
     }
 
     function test_burnFee_revertsZeroAmount() public {
-        vm.expectRevert(BurnManager.ZeroAmount.selector);
+        vm.expectRevert(IBurnManager.ZeroAmount.selector);
         burnManager.burnFee(alice, 0);
     }
 
@@ -115,7 +115,7 @@ contract BurnManagerTest is Test {
     }
 
     function test_setGovernance_revertsZeroAddress() public {
-        vm.expectRevert(BurnManager.ZeroAddress.selector);
+        vm.expectRevert(IBurnManager.ZeroAddress.selector);
         burnManager.setGovernance(address(0));
     }
 
@@ -125,7 +125,7 @@ contract BurnManagerTest is Test {
         uint256[5] memory rates = [uint256(800), 400, 150, 80, 10];
 
         vm.prank(alice);
-        vm.expectRevert(BurnManager.NotGovernance.selector);
+        vm.expectRevert(IBurnManager.NotGovernance.selector);
         burnManager.updateThresholds(thresholds, rates);
 
         vm.prank(governance);
@@ -138,7 +138,7 @@ contract BurnManagerTest is Test {
         uint256[5] memory rates = [uint256(800), 400, 150, 80, 5]; // 5 < MIN_BURN_RATE(10)
 
         vm.prank(governance);
-        vm.expectRevert(BurnManager.InvalidRates.selector);
+        vm.expectRevert(IBurnManager.InvalidRates.selector);
         burnManager.updateThresholds(thresholds, rates);
     }
 
@@ -155,6 +155,98 @@ contract BurnManagerTest is Test {
         assertEq(tiers[0].rate, Constants.BURN_RATE_TIER_0);
         assertEq(tiers[4].threshold, 0);
         assertEq(tiers[4].rate, Constants.BURN_RATE_TIER_4);
+    }
+
+    function test_burnFee_withSmallFee_zeroBurn() public {
+        // At tier 4 (0.1% = rate 10), fee of 99 wei → burn = 99 * 10 / 10000 = 0
+        _burnDirectly(900_000_000 * 1e18); // get to tier 4
+
+        uint256 feeAmount = 99; // 99 wei
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        uint256 remaining = burnManager.burnFee(alice, feeAmount);
+
+        // burnAmount = 0, so remaining = feeAmount
+        assertEq(remaining, feeAmount);
+        // No burn happened at BurnManager level
+    }
+
+    function test_updateThresholds_revertsNonDecreasingThresholds() public {
+        burnManager.setGovernance(governance);
+        // thresholds[0] == thresholds[1], should revert
+        uint256[5] memory thresholds = [uint256(900e24), 900e24, 500e24, 200e24, 0];
+        uint256[5] memory rates = [uint256(1000), 500, 200, 100, 10];
+
+        vm.prank(governance);
+        vm.expectRevert(IBurnManager.InvalidThresholds.selector);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    function test_updateThresholds_revertsIncreasingThresholds() public {
+        burnManager.setGovernance(governance);
+        // thresholds[1] > thresholds[0], should revert
+        uint256[5] memory thresholds = [uint256(700e24), 900e24, 500e24, 200e24, 0];
+        uint256[5] memory rates = [uint256(1000), 500, 200, 100, 10];
+
+        vm.prank(governance);
+        vm.expectRevert(IBurnManager.InvalidThresholds.selector);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    function test_getCurrentBurnRate_atExactThreshold() public {
+        // Burn so circulating supply = exactly 900M (tier 0 threshold)
+        _burnDirectly(100_000_000 * 1e18); // circ = 900M exactly
+        // circulating == threshold, so circulating > threshold is FALSE
+        // Should fall through to tier 1
+        assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_1);
+    }
+
+    function test_burnFee_emitsEventWithZeroBurn() public {
+        _burnDirectly(900_000_000 * 1e18); // get to tier 4
+
+        uint256 feeAmount = 99; // will result in 0 burn
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBurnManager.FeeBurned(alice, feeAmount, 0, Constants.BURN_RATE_TIER_4);
+        burnManager.burnFee(alice, feeAmount);
+    }
+
+    function test_updateThresholds_updatesAndEmits() public {
+        burnManager.setGovernance(governance);
+        uint256[5] memory thresholds = [uint256(800e24), 600e24, 400e24, 100e24, 0];
+        uint256[5] memory rates = [uint256(800), 400, 150, 80, 10];
+
+        vm.prank(governance);
+        vm.expectEmit(true, true, true, true);
+        emit IBurnManager.ThresholdsUpdated(thresholds, rates, governance);
+        burnManager.updateThresholds(thresholds, rates);
+
+        // Verify tiers updated
+        IBurnManager.BurnTier[5] memory tiers = burnManager.getTiers();
+        assertEq(tiers[0].threshold, 800e24);
+        assertEq(tiers[0].rate, 800);
+        assertEq(tiers[4].rate, 10);
+    }
+
+    function test_initialize_revertsZeroToken() public {
+        BurnManager impl = new BurnManager();
+        vm.expectRevert(IBurnManager.ZeroAddress.selector);
+        new ERC1967Proxy(address(impl), abi.encodeCall(BurnManager.initialize, (address(0))));
+    }
+
+    function test_upgradeToAndCall_onlyOwner() public {
+        BurnManager newImpl = new BurnManager();
+        // Owner can upgrade
+        burnManager.upgradeToAndCall(address(newImpl), "");
+
+        // Non-owner cannot upgrade
+        BurnManager anotherImpl = new BurnManager();
+        vm.prank(alice);
+        vm.expectRevert();
+        burnManager.upgradeToAndCall(address(anotherImpl), "");
     }
 
     // === Helpers ===

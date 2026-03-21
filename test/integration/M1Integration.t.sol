@@ -16,6 +16,8 @@ import {LiquidityVesting} from "../../src/vesting/LiquidityVesting.sol";
 import {Constants} from "../../src/libraries/Constants.sol";
 import {IAirdropVesting} from "../../src/interfaces/IAirdropVesting.sol";
 import {IBurnManager} from "../../src/interfaces/IBurnManager.sol";
+import {IOPCToken} from "../../src/interfaces/IOPCToken.sol";
+import {IFounderVesting} from "../../src/interfaces/IFounderVesting.sol";
 import {IFundIsolation} from "../../src/interfaces/IFundIsolation.sol";
 import {ITreasury} from "../../src/interfaces/ITreasury.sol";
 
@@ -313,7 +315,7 @@ contract M1Integration is Test {
 
         // Try to transfer any of the remaining 40k — should fail (0 additional released)
         vm.prank(alice);
-        vm.expectRevert(OPCToken.TransferRestricted.selector);
+        vm.expectRevert(IOPCToken.TransferRestricted.selector);
         opcToken.transfer(bob, 1);
 
         // Step 4: VoteOracle records 3 votes -> +30% (15k) released
@@ -330,7 +332,7 @@ contract M1Integration is Test {
 
         // Verify alice cannot transfer more
         vm.prank(alice);
-        vm.expectRevert(OPCToken.TransferRestricted.selector);
+        vm.expectRevert(IOPCToken.TransferRestricted.selector);
         opcToken.transfer(bob, 1);
 
         // Step 5: VoteOracle records 30 unique active days -> +50% (25k) released
@@ -364,7 +366,7 @@ contract M1Integration is Test {
         // Before cliff: release should revert
         vm.expectRevert(
             abi.encodeWithSelector(
-                FounderVesting.CliffNotReached.selector, founderVesting.cliffEnd(), block.timestamp
+                IFounderVesting.CliffNotReached.selector, founderVesting.cliffEnd(), block.timestamp
             )
         );
         vm.prank(founderColdWallet);

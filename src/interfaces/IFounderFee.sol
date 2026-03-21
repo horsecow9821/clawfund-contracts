@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-/// @title IFounderFee - LLC Maintenance Fee Receiver Interface
-/// @notice Receives 0.5% of all transaction fees for LLC operational costs
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+/// @title IFounderFee - Operational Maintenance Fee Receiver Interface
+/// @notice Receives 0.5% of all transaction fees for operational maintenance costs
 interface IFounderFee {
     // ============ Events ============
     event FeeReceived(address indexed from, uint256 amount, bytes32 indexed source);
@@ -10,14 +12,13 @@ interface IFounderFee {
 
     // ============ Errors ============
     error ZeroAmount();
-    error WithdrawFailed();
     error ZeroAddress();
 
     // ============ State Queries ============
     function FEE_RATE() external view returns (uint256);
     function FEE_DENOMINATOR() external view returns (uint256);
     function FOUNDER_HOT_WALLET() external view returns (address);
-    function token() external view returns (address);
+    function token() external view returns (IERC20);
     function totalReceived() external view returns (uint256);
     function totalWithdrawn() external view returns (uint256);
     function pendingBalance() external view returns (uint256);

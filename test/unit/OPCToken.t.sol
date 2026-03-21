@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Test, console} from "forge-std/Test.sol";
 import {OPCToken} from "../../src/token/OPCToken.sol";
+import {IOPCToken} from "../../src/interfaces/IOPCToken.sol";
 import {Constants} from "../../src/libraries/Constants.sol";
 
 contract OPCTokenTest is Test {
@@ -56,7 +57,7 @@ contract OPCTokenTest is Test {
         token.distributeTo(recipients, amounts);
 
         // Second call should revert
-        vm.expectRevert(OPCToken.MintingAlreadyFinished.selector);
+        vm.expectRevert(IOPCToken.MintingAlreadyFinished.selector);
         token.distributeTo(recipients, amounts);
     }
 
@@ -66,7 +67,7 @@ contract OPCTokenTest is Test {
         recipients[0] = alice;
         amounts[0] = 1 ether; // Not TOTAL_SUPPLY
 
-        vm.expectRevert(OPCToken.TotalSupplyMismatch.selector);
+        vm.expectRevert(IOPCToken.TotalSupplyMismatch.selector);
         token.distributeTo(recipients, amounts);
     }
 
@@ -77,7 +78,7 @@ contract OPCTokenTest is Test {
         recipients[1] = bob;
         amounts[0] = Constants.TOTAL_SUPPLY;
 
-        vm.expectRevert(OPCToken.ArrayLengthMismatch.selector);
+        vm.expectRevert(IOPCToken.ArrayLengthMismatch.selector);
         token.distributeTo(recipients, amounts);
     }
 
@@ -87,7 +88,7 @@ contract OPCTokenTest is Test {
         recipients[0] = address(0);
         amounts[0] = Constants.TOTAL_SUPPLY;
 
-        vm.expectRevert(OPCToken.InvalidRecipient.selector);
+        vm.expectRevert(IOPCToken.InvalidRecipient.selector);
         token.distributeTo(recipients, amounts);
     }
 
@@ -99,21 +100,21 @@ contract OPCTokenTest is Test {
         amounts[0] = 0;
         amounts[1] = Constants.TOTAL_SUPPLY;
 
-        vm.expectRevert(OPCToken.InvalidAmount.selector);
+        vm.expectRevert(IOPCToken.InvalidAmount.selector);
         token.distributeTo(recipients, amounts);
     }
 
     function test_distributeTo_emitsEvent() public {
         (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
         vm.expectEmit(true, true, true, true);
-        emit OPCToken.DistributionCompleted(recipients.length, Constants.TOTAL_SUPPLY);
+        emit IOPCToken.DistributionCompleted(recipients.length, Constants.TOTAL_SUPPLY);
         token.distributeTo(recipients, amounts);
     }
 
     function test_distributeTo_revertsNonDeployer() public {
         (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
         vm.prank(alice);
-        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        vm.expectRevert(IOPCToken.OnlyDeployer.selector);
         token.distributeTo(recipients, amounts);
     }
 
@@ -146,7 +147,7 @@ contract OPCTokenTest is Test {
 
         vm.prank(alice);
         vm.expectEmit(true, true, true, true);
-        emit OPCToken.TokensBurned(alice, burnAmount);
+        emit IOPCToken.TokensBurned(alice, burnAmount);
         token.burn(burnAmount);
     }
 
@@ -167,7 +168,7 @@ contract OPCTokenTest is Test {
         token.setBurnManager(burnManager);
 
         vm.prank(bob);
-        vm.expectRevert(OPCToken.OnlyBurnManager.selector);
+        vm.expectRevert(IOPCToken.OnlyBurnManager.selector);
         token.burnFrom(alice, 1000 * 1e18);
     }
 
@@ -187,7 +188,7 @@ contract OPCTokenTest is Test {
         uint256 available = aliceBalance - 500 * 1e18;
 
         vm.prank(alice);
-        vm.expectRevert(OPCToken.InsufficientUnlockedBalance.selector);
+        vm.expectRevert(IOPCToken.InsufficientUnlockedBalance.selector);
         token.transfer(bob, available + 1);
     }
 
@@ -211,7 +212,7 @@ contract OPCTokenTest is Test {
         vm.prank(airdropVesting);
         token.lock(alice, 500 * 1e18, block.timestamp + 100);
 
-        vm.expectRevert(OPCToken.LockNotMatured.selector);
+        vm.expectRevert(IOPCToken.LockNotMatured.selector);
         token.unlock(alice, 0);
     }
 
@@ -220,7 +221,7 @@ contract OPCTokenTest is Test {
         token.setAirdropVesting(airdropVesting);
 
         vm.prank(bob);
-        vm.expectRevert(OPCToken.OnlyAirdropVesting.selector);
+        vm.expectRevert(IOPCToken.OnlyAirdropVesting.selector);
         token.lock(alice, 500 * 1e18, block.timestamp + 100);
     }
 
@@ -229,36 +230,36 @@ contract OPCTokenTest is Test {
     function test_setBurnManager_onlyOnce() public {
         token.setBurnManager(burnManager);
 
-        vm.expectRevert(OPCToken.BurnManagerAlreadySet.selector);
+        vm.expectRevert(IOPCToken.BurnManagerAlreadySet.selector);
         token.setBurnManager(makeAddr("other"));
     }
 
     function test_setAirdropVesting_onlyOnce() public {
         token.setAirdropVesting(airdropVesting);
 
-        vm.expectRevert(OPCToken.AirdropVestingAlreadySet.selector);
+        vm.expectRevert(IOPCToken.AirdropVestingAlreadySet.selector);
         token.setAirdropVesting(makeAddr("other"));
     }
 
     function test_setBurnManager_revertsZeroAddress() public {
-        vm.expectRevert(OPCToken.ZeroAddress.selector);
+        vm.expectRevert(IOPCToken.ZeroAddress.selector);
         token.setBurnManager(address(0));
     }
 
     function test_setAirdropVesting_revertsZeroAddress() public {
-        vm.expectRevert(OPCToken.ZeroAddress.selector);
+        vm.expectRevert(IOPCToken.ZeroAddress.selector);
         token.setAirdropVesting(address(0));
     }
 
     function test_setBurnManager_revertsNonDeployer() public {
         vm.prank(alice);
-        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        vm.expectRevert(IOPCToken.OnlyDeployer.selector);
         token.setBurnManager(burnManager);
     }
 
     function test_setAirdropVesting_revertsNonDeployer() public {
         vm.prank(alice);
-        vm.expectRevert(OPCToken.OnlyDeployer.selector);
+        vm.expectRevert(IOPCToken.OnlyDeployer.selector);
         token.setAirdropVesting(airdropVesting);
     }
 
@@ -315,6 +316,24 @@ contract OPCTokenTest is Test {
         token.lock(alice, 500 * 1e18, block.timestamp + 100);
 
         assertEq(token.unlockedBalanceOf(alice), aliceBalance - 500 * 1e18);
+    }
+
+    function test_lock_revertsIfUnlockTimeExpired() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        vm.prank(airdropVesting);
+        vm.expectRevert(IOPCToken.InvalidAmount.selector);
+        token.lock(alice, 500 * 1e18, block.timestamp); // unlockTime == block.timestamp
+    }
+
+    function test_unlock_revertsIfIndexOutOfBounds() public {
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        // No locks exist for alice
+        vm.expectRevert(IOPCToken.InvalidLockIndex.selector);
+        token.unlock(alice, 0);
     }
 
     // === Helpers ===

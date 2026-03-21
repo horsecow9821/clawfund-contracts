@@ -25,7 +25,7 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     CrossPoolTransfer[] private _transfers;
 
     // --- Gap for upgrades ---
-    uint256[50] private __gap;
+    uint256[50] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -47,6 +47,8 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         token = _token;
         multisig = _multisig;
         timelock = _timelock;
+
+        emit FundIsolationInitialized(_token, _multisig, _timelock);
     }
 
     // ============ Modifiers ============

@@ -10,18 +10,7 @@ import {Constants} from "../libraries/Constants.sol";
 
 /// @title BurnManager - Dynamic Burn Rate Manager (UUPS Upgradeable)
 /// @notice 5-tier dynamic burn rate based on circulating supply
-contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable {
-    // --- Errors ---
-    error NotGovernance();
-    error ZeroAmount();
-    error InvalidThresholds();
-    error InvalidRates();
-    error ZeroAddress();
-
-    // --- Events ---
-    event FeeBurned(address indexed from, uint256 feeAmount, uint256 burnAmount, uint256 burnRate);
-    event ThresholdsUpdated(uint256[5] thresholds, uint256[5] rates, address indexed updater);
-    event GovernanceSet(address indexed governance);
+contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBurnManager {
 
     // --- Constants ---
     uint256 public constant RATE_DENOMINATOR = 10_000;
@@ -34,7 +23,7 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable {
     IBurnManager.BurnTier[5] private _tiers;
 
     // --- Gap for upgrades ---
-    uint256[50] private __gap;
+    uint256[50] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {

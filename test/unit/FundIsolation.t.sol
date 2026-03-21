@@ -602,4 +602,43 @@ contract FundIsolationTest is Test {
         // Contract token balance should remain the same (bookkeeping only)
         assertEq(token.balanceOf(address(isolation)), contractBalanceBefore);
     }
+
+    // ============ Coverage gap tests ============
+
+    function test_executeCrossPoolTransfer_revertsIfPoolBalanceDropped() public {
+        // Propose a transfer of 200k from poolA (which has 500k)
+        uint256 transferAmount = 200_000 * 1e18;
+        vm.prank(multisig);
+        uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+        isolation.markCommunityVotePassed(proposalId);
+
+        // Drain poolA balance below the transfer amount before execution
+        vm.prank(managerA);
+        isolation.withdraw(poolA, alice, 900_000 * 1e18); // poolA now has 100k, less than 200k
+
+        vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IFundIsolation.InsufficientPoolBalance.selector,
+                poolA,
+                100_000 * 1e18,
+                transferAmount
+            )
+        );
+        isolation.executeCrossPoolTransfer(proposalId);
+    }
+
+    function test_cancelCrossPoolTransfer_revertsIfAlreadyCancelled() public {
+        vm.prank(multisig);
+        uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, 100_000 * 1e18);
+
+        // Cancel once
+        vm.prank(multisig);
+        isolation.cancelCrossPoolTransfer(proposalId);
+
+        // Cancel again should revert
+        vm.prank(multisig);
+        vm.expectRevert(abi.encodeWithSelector(IFundIsolation.TransferCancelled.selector, proposalId));
+        isolation.cancelCrossPoolTransfer(proposalId);
+    }
 }

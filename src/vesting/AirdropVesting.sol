@@ -39,7 +39,7 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     TierInfo[3] private _tiers;
 
     // ============ Upgrade gap ============
-    uint256[50] private __gap;
+    uint256[50] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {

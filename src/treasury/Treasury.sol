@@ -36,7 +36,7 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     SpendingProposal[] private _proposals;
 
     // --- Gap for upgrades ---
-    uint256[50] private __gap;
+    uint256[50] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -83,6 +83,8 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
                 ++i;
             }
         }
+
+        emit TreasuryInitialized(_token, _fundIsolation, _threshold, _initialSigners.length);
     }
 
     // ============ Modifiers ============

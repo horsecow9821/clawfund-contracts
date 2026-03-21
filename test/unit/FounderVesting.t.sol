@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {OPCToken} from "../../src/token/OPCToken.sol";
 import {FounderVesting} from "../../src/vesting/FounderVesting.sol";
+import {IFounderVesting} from "../../src/interfaces/IFounderVesting.sol";
 import {Constants} from "../../src/libraries/Constants.sol";
 
 contract FounderVestingTest is Test {
@@ -64,7 +65,7 @@ contract FounderVestingTest is Test {
         uint256 currentTime = block.timestamp;
         vm.prank(beneficiary);
         vm.expectRevert(
-            abi.encodeWithSelector(FounderVesting.CliffNotReached.selector, expectedCliffEnd, currentTime)
+            abi.encodeWithSelector(IFounderVesting.CliffNotReached.selector, expectedCliffEnd, currentTime)
         );
         vesting.release();
     }
@@ -99,14 +100,14 @@ contract FounderVestingTest is Test {
 
         // Try to release again
         vm.prank(beneficiary);
-        vm.expectRevert(FounderVesting.NothingToRelease.selector);
+        vm.expectRevert(IFounderVesting.NothingToRelease.selector);
         vesting.release();
     }
 
     function test_release_revertsIfNotBeneficiary() public {
         vm.warp(block.timestamp + CLIFF + VESTING);
         vm.prank(alice);
-        vm.expectRevert(FounderVesting.NotBeneficiary.selector);
+        vm.expectRevert(IFounderVesting.NotBeneficiary.selector);
         vesting.release();
     }
 
@@ -150,12 +151,73 @@ contract FounderVestingTest is Test {
     }
 
     function test_constructor_revertsZeroBeneficiary() public {
-        vm.expectRevert(FounderVesting.ZeroAddress.selector);
+        vm.expectRevert(IFounderVesting.ZeroAddress.selector);
         new FounderVesting(address(token), address(0), CLIFF, VESTING);
     }
 
     function test_constructor_revertsZeroToken() public {
-        vm.expectRevert(FounderVesting.ZeroAddress.selector);
+        vm.expectRevert(IFounderVesting.ZeroAddress.selector);
         new FounderVesting(address(0), beneficiary, CLIFF, VESTING);
+    }
+
+    function test_releasable_aliasForComputeReleasable() public {
+        // During cliff
+        assertEq(vesting.releasable(), vesting.computeReleasable());
+        assertEq(vesting.releasable(), 0);
+
+        // After cliff
+        vm.warp(block.timestamp + CLIFF + VESTING / 2);
+        assertEq(vesting.releasable(), vesting.computeReleasable());
+        assertTrue(vesting.releasable() > 0);
+
+        // After full vesting
+        vm.warp(block.timestamp + CLIFF + VESTING);
+        assertEq(vesting.releasable(), vesting.computeReleasable());
+    }
+
+    function test_TOTAL_ALLOCATION_returnsCorrectValue() public view {
+        assertEq(vesting.TOTAL_ALLOCATION(), ALLOCATION);
+    }
+
+    function test_CLIFF_DURATION_returnsCorrectValue() public view {
+        assertEq(vesting.CLIFF_DURATION(), CLIFF);
+    }
+
+    function test_VESTING_DURATION_returnsCorrectValue() public view {
+        assertEq(vesting.VESTING_DURATION(), VESTING);
+    }
+
+    function test_release_atExactCliffBoundary() public {
+        // Warp to exact cliff end
+        vm.warp(vesting.cliffEnd());
+
+        // Should be able to call release (0 elapsed in linear period = 0 releasable)
+        vm.prank(beneficiary);
+        vm.expectRevert(IFounderVesting.NothingToRelease.selector);
+        vesting.release();
+    }
+
+    function test_release_atCliffPlusOneSecond() public {
+        vm.warp(vesting.cliffEnd() + 1);
+
+        vm.prank(beneficiary);
+        vesting.release();
+
+        // Small but nonzero amount
+        assertTrue(token.balanceOf(beneficiary) > 0);
+    }
+
+    function test_vestedPercentage_afterFullVesting() public {
+        vm.warp(block.timestamp + CLIFF + VESTING + 1 days);
+        assertEq(vesting.vestedPercentage(), 1e18);
+    }
+
+    function test_TOTAL_ALLOCATION_afterPartialRelease() public {
+        vm.warp(block.timestamp + CLIFF + VESTING / 2);
+        vm.prank(beneficiary);
+        vesting.release();
+
+        // Total allocation should remain constant (balance + released)
+        assertEq(vesting.TOTAL_ALLOCATION(), ALLOCATION);
     }
 }

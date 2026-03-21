@@ -4,40 +4,11 @@ pragma solidity ^0.8.28;
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Constants} from "../libraries/Constants.sol";
 import {IAirdropVesting} from "../interfaces/IAirdropVesting.sol";
+import {IOPCToken} from "../interfaces/IOPCToken.sol";
 
 /// @title OPCToken - OpenClaw ERC-20 Token
 /// @notice Fixed supply 1B, one-time distribution, burn to dead address, lock/unlock
-contract OPCToken is ERC20 {
-    // --- Errors ---
-    error MintingAlreadyFinished();
-    error InvalidRecipient();
-    error InvalidAmount();
-    error ArrayLengthMismatch();
-    error TotalSupplyMismatch();
-    error BurnManagerAlreadySet();
-    error AirdropVestingAlreadySet();
-    error InsufficientUnlockedBalance();
-    error LockNotMatured();
-    error InvalidLockIndex();
-    error ZeroAddress();
-    error OnlyDeployer();
-    error OnlyBurnManager();
-    error OnlyAirdropVesting();
-    error TransferRestricted();
-
-    // --- Events ---
-    event TokensBurned(address indexed from, uint256 amount);
-    event TokensLocked(address indexed account, uint256 amount, uint256 unlockTime);
-    event TokensUnlocked(address indexed account, uint256 amount);
-    event BurnManagerSet(address indexed burnManager);
-    event AirdropVestingSet(address indexed airdropVesting);
-    event DistributionCompleted(uint256 recipientCount, uint256 totalAmount);
-
-    // --- Structs ---
-    struct LockInfo {
-        uint256 amount;
-        uint256 unlockTime;
-    }
+contract OPCToken is ERC20, IOPCToken {
 
     // --- State ---
     address public immutable deployer;

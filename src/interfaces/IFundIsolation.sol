@@ -19,6 +19,7 @@ interface IFundIsolation {
     event CrossPoolTransferCancelled(uint256 indexed proposalId);
     event TimelockUpdated(uint256 oldTimelock, uint256 newTimelock);
     event ManagerUpdated(bytes32 indexed poolId, address oldManager, address newManager);
+    event FundIsolationInitialized(address token, address multisig, uint256 timelock);
 
     // ============ Errors ============
     error PoolAlreadyExists(bytes32 poolId);
