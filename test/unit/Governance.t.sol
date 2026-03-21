@@ -1830,4 +1830,859 @@ contract GovernanceTest is Test {
         assertEq(activeIds.length, 1);
         assertEq(activeIds[0], roundId2);
     }
+
+    // ============ Proposal Helpers ============
+
+    /// @dev Register N agents and enable voting. Returns array of agent addresses.
+    ///      Uses a unique address base to avoid conflicts with other tests.
+    function _setupProposalAgents(uint256 n, uint256 addrBase) internal returns (address[] memory agents) {
+        agents = new address[](n);
+        for (uint256 i = 0; i < n; i++) {
+            agents[i] = address(uint160(addrBase + i));
+            governance.registerAgent(agents[i]);
+        }
+        vm.warp(block.timestamp + Constants.REGISTRATION_COOLDOWN + 1);
+        for (uint256 i = 0; i < n; i++) {
+            vm.prank(agents[i]);
+            governance.enableVoting();
+        }
+    }
+
+    /// @dev Helper to commit+reveal proposal votes for multiple agents.
+    ///      supportCount agents vote FOR, rest vote AGAINST.
+    function _voteOnProposal(
+        uint256 proposalId,
+        address[] memory agents,
+        uint256 supportCount
+    ) internal {
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+
+        // If in discussion phase, warp to commit start
+        if (p.status == IGovernance.ProposalStatus.Discussion) {
+            vm.warp(p.commitStart);
+        }
+
+        // Commit phase
+        for (uint256 i = 0; i < agents.length; i++) {
+            bool support = i < supportCount;
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            bytes32 commitHash = keccak256(abi.encodePacked(support, salt));
+            vm.prank(agents[i]);
+            governance.commitProposalVote(proposalId, commitHash);
+        }
+
+        // Warp to reveal phase
+        vm.warp(p.commitEnd);
+
+        // Reveal phase
+        for (uint256 i = 0; i < agents.length; i++) {
+            bool support = i < supportCount;
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            vm.prank(agents[i]);
+            governance.revealProposalVote(proposalId, support, salt);
+        }
+    }
+
+    // ============ createProposal Tests ============
+
+    function test_createProposal_parameterChange_succeeds() public {
+        address[] memory agents = _setupProposalAgents(50, 20000);
+
+        // Create a ParameterChange proposal targeting Governance itself (addProposalTarget)
+        address newTarget = makeAddr("newTarget");
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (newTarget));
+
+        vm.expectEmit(true, true, true, true);
+        emit IGovernance.ProposalCreated(0, IGovernance.ProposalType.ParameterChange, agents[0]);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Add new target",
+            address(governance),
+            callData
+        );
+
+        assertEq(proposalId, 0);
+        assertEq(governance.proposalCount(), 1);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertEq(p.id, 0);
+        assertTrue(p.proposalType == IGovernance.ProposalType.ParameterChange);
+        assertEq(p.proposer, agents[0]);
+        assertEq(p.target, address(governance));
+        assertTrue(p.status == IGovernance.ProposalStatus.Active);
+        assertEq(p.commitStart, p.createdAt); // immediate for non-upgrade
+        assertEq(p.commitEnd, p.commitStart + Constants.PROPOSAL_COMMIT_DURATION);
+        assertEq(p.revealEnd, p.commitEnd + Constants.PROPOSAL_REVEAL_DURATION);
+        assertEq(p.executeAfter, p.revealEnd + Constants.PARAM_CHANGE_TIMELOCK);
+        assertEq(p.quorumSnapshot, 50);
+    }
+
+    function test_createProposal_contractUpgrade_startsInDiscussion() public {
+        address[] memory agents = _setupProposalAgents(50, 20100);
+
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Upgrade governance",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Discussion);
+        assertEq(p.commitStart, p.createdAt + Constants.DISCUSSION_PERIOD);
+        assertEq(p.executeAfter, p.revealEnd + Constants.CONTRACT_UPGRADE_TIMELOCK);
+    }
+
+    function test_createProposal_reverts_invalidTarget() public {
+        address[] memory agents = _setupProposalAgents(5, 20200);
+        address randomAddr = makeAddr("notWhitelisted");
+
+        vm.prank(agents[0]);
+        vm.expectRevert(abi.encodeWithSelector(IGovernance.InvalidTarget.selector, randomAddr));
+        governance.createProposal(
+            IGovernance.ProposalType.General,
+            "Invalid target",
+            randomAddr,
+            ""
+        );
+    }
+
+    function test_createProposal_selfUpgrade_mustBeContractUpgradeType() public {
+        address[] memory agents = _setupProposalAgents(5, 20300);
+
+        // upgradeTo selector with ParameterChange type → should revert
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+
+        vm.prank(agents[0]);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IGovernance.InvalidProposalTypeForTarget.selector,
+                IGovernance.ProposalType.ContractUpgrade,
+                IGovernance.ProposalType.ParameterChange
+            )
+        );
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Try upgrade with wrong type",
+            address(governance),
+            callData
+        );
+    }
+
+    function test_createProposal_selfNonUpgrade_allowsParameterChange() public {
+        address[] memory agents = _setupProposalAgents(5, 20400);
+
+        // addProposalTarget selector with ParameterChange → should succeed
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("someTarget")));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Add target via param change",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertTrue(p.proposalType == IGovernance.ProposalType.ParameterChange);
+    }
+
+    function test_createProposal_reverts_notRegistered() public {
+        vm.prank(makeAddr("unregistered"));
+        vm.expectRevert(IGovernance.NotRegistered.selector);
+        governance.createProposal(
+            IGovernance.ProposalType.General,
+            "test",
+            address(governance),
+            ""
+        );
+    }
+
+    // ============ commitProposalVote Tests ============
+
+    function test_commitProposalVote_succeeds() public {
+        address[] memory agents = _setupProposalAgents(50, 21000);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Test proposal",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t1")))
+        );
+
+        bool support = true;
+        bytes32 salt = keccak256("vote_salt");
+        bytes32 commitHash = keccak256(abi.encodePacked(support, salt));
+
+        vm.expectEmit(true, true, false, true);
+        emit IGovernance.ProposalVoteCommitted(proposalId, agents[1], commitHash);
+
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+    }
+
+    function test_commitProposalVote_lazyTransitionsDiscussionToActive() public {
+        address[] memory agents = _setupProposalAgents(50, 21100);
+
+        // Create ContractUpgrade proposal (starts in Discussion)
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Upgrade",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Discussion);
+
+        // Warp to commitStart
+        vm.warp(p.commitStart);
+
+        // First commit should transition Discussion → Active
+        bytes32 commitHash = keccak256(abi.encodePacked(true, keccak256("salt")));
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Active);
+    }
+
+    function test_commitProposalVote_reverts_inDiscussion() public {
+        address[] memory agents = _setupProposalAgents(50, 21200);
+
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Upgrade",
+            address(governance),
+            callData
+        );
+
+        // Don't warp — still in discussion period
+        bytes32 commitHash = keccak256(abi.encodePacked(true, keccak256("salt")));
+        vm.prank(agents[1]);
+        vm.expectRevert(IGovernance.ProposalInDiscussion.selector);
+        governance.commitProposalVote(proposalId, commitHash);
+    }
+
+    function test_commitProposalVote_reverts_alreadyCommitted() public {
+        address[] memory agents = _setupProposalAgents(50, 21300);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.General,
+            "Test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t2")))
+        );
+
+        bytes32 commitHash = keccak256(abi.encodePacked(true, keccak256("salt")));
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+
+        // Try again
+        vm.prank(agents[1]);
+        vm.expectRevert(IGovernance.AlreadyCommitted.selector);
+        governance.commitProposalVote(proposalId, commitHash);
+    }
+
+    // ============ revealProposalVote Tests ============
+
+    function test_revealProposalVote_succeeds() public {
+        address[] memory agents = _setupProposalAgents(50, 21400);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t3")))
+        );
+
+        bool support = true;
+        bytes32 salt = keccak256("reveal_salt");
+        bytes32 commitHash = keccak256(abi.encodePacked(support, salt));
+
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.commitEnd);
+
+        vm.expectEmit(true, true, false, true);
+        emit IGovernance.ProposalVoteRevealed(proposalId, agents[1], true);
+
+        vm.prank(agents[1]);
+        governance.revealProposalVote(proposalId, support, salt);
+
+        // Check forVotes incremented
+        p = governance.getProposal(proposalId);
+        assertEq(p.forVotes, 1);
+        assertEq(p.againstVotes, 0);
+    }
+
+    function test_revealProposalVote_reverts_hashMismatch() public {
+        address[] memory agents = _setupProposalAgents(50, 21500);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.General,
+            "Test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t4")))
+        );
+
+        bytes32 salt = keccak256("salt");
+        bytes32 commitHash = keccak256(abi.encodePacked(true, salt));
+
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.commitEnd);
+
+        // Reveal with wrong support value
+        vm.prank(agents[1]);
+        vm.expectRevert(IGovernance.CommitHashMismatch.selector);
+        governance.revealProposalVote(proposalId, false, salt);
+    }
+
+    // ============ finalizeProposal Tests ============
+
+    function test_finalizeProposal_passes_simpleMajority() public {
+        address[] memory agents = _setupProposalAgents(50, 22000);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Simple majority test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t5")))
+        );
+
+        // 20% quorum of 50 = 10 voters needed
+        // Vote 7 for, 4 against (11 total >= 10 quorum, 7 > 4 = simple majority)
+        address[] memory voters = new address[](11);
+        for (uint256 i = 0; i < 11; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 7);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.ProposalFinalized(proposalId, IGovernance.ProposalStatus.Passed);
+
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Passed);
+    }
+
+    function test_finalizeProposal_passes_supermajority() public {
+        address[] memory agents = _setupProposalAgents(50, 22100);
+
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Upgrade test",
+            address(governance),
+            callData
+        );
+
+        // 10% quorum of 50 = 5 voters needed
+        // Need 2/3 supermajority: at least ceil(5 * 6667 / 10000) = 4 for votes out of 5
+        // Let's use 5 voters: 4 for, 1 against → 4/5 = 80% >= 66.67%
+        // We use first 5 agents only
+        address[] memory voters = new address[](5);
+        for (uint256 i = 0; i < 5; i++) {
+            voters[i] = agents[i];
+        }
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        // Warp to commit start (after discussion period)
+        vm.warp(p.commitStart);
+
+        // Commit
+        for (uint256 i = 0; i < 5; i++) {
+            bool support = i < 4; // 4 for, 1 against
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            bytes32 commitHash = keccak256(abi.encodePacked(support, salt));
+            vm.prank(voters[i]);
+            governance.commitProposalVote(proposalId, commitHash);
+        }
+
+        // Warp to reveal
+        p = governance.getProposal(proposalId);
+        vm.warp(p.commitEnd);
+
+        // Reveal
+        for (uint256 i = 0; i < 5; i++) {
+            bool support = i < 4;
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            vm.prank(voters[i]);
+            governance.revealProposalVote(proposalId, support, salt);
+        }
+
+        vm.warp(p.revealEnd);
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.ProposalFinalized(proposalId, IGovernance.ProposalStatus.Passed);
+
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Passed);
+    }
+
+    function test_finalizeProposal_rejected_insufficientSupport() public {
+        address[] memory agents = _setupProposalAgents(50, 22200);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Will be rejected",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t6")))
+        );
+
+        // 20% quorum = 10. Vote 5 for, 6 against (11 total, quorum met, but 5 <= 6)
+        address[] memory voters = new address[](11);
+        for (uint256 i = 0; i < 11; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 5);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.ProposalFinalized(proposalId, IGovernance.ProposalStatus.Rejected);
+
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Rejected);
+    }
+
+    function test_finalizeProposal_reverts_quorumNotReached() public {
+        address[] memory agents = _setupProposalAgents(50, 22300);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Not enough votes",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t7")))
+        );
+
+        // Only 9 voters (quorum needs 10 for 20% of 50)
+        address[] memory voters = new address[](9);
+        for (uint256 i = 0; i < 9; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 9);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+
+        vm.expectRevert(abi.encodeWithSelector(IGovernance.QuorumNotReached.selector, 10, 9));
+        governance.finalizeProposal(proposalId);
+    }
+
+    function test_finalizeProposal_reverts_supermajorityNotReached() public {
+        // ContractUpgrade: quorum 10% = 5 voters needed, supermajority 66.67%
+        // Vote 4 for, 4 against (8 total > 5 quorum, but 4/8 = 50% < 66.67%) → Rejected
+        address[] memory agents = _setupProposalAgents(50, 22400);
+
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Supermajority fail test",
+            address(governance),
+            callData
+        );
+
+        address[] memory voters = new address[](8);
+        for (uint256 i = 0; i < 8; i++) {
+            voters[i] = agents[i];
+        }
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.commitStart);
+
+        // Commit: 4 for, 4 against
+        for (uint256 i = 0; i < 8; i++) {
+            bool support = i < 4;
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            bytes32 commitHash = keccak256(abi.encodePacked(support, salt));
+            vm.prank(voters[i]);
+            governance.commitProposalVote(proposalId, commitHash);
+        }
+
+        p = governance.getProposal(proposalId);
+        vm.warp(p.commitEnd);
+
+        // Reveal
+        for (uint256 i = 0; i < 8; i++) {
+            bool support = i < 4;
+            bytes32 salt = keccak256(abi.encodePacked("proposal_salt", i));
+            vm.prank(voters[i]);
+            governance.revealProposalVote(proposalId, support, salt);
+        }
+
+        vm.warp(p.revealEnd);
+
+        // Should be rejected (quorum met, but supermajority not reached)
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.ProposalFinalized(proposalId, IGovernance.ProposalStatus.Rejected);
+
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Rejected);
+    }
+
+    function test_finalizeProposal_usesQuorumSnapshot() public {
+        // Register 50 agents, create proposal (snapshot = 50), then register 50 more.
+        // Quorum should be based on snapshot (50), not current (100).
+        // 20% of 50 = 10 voters needed for quorum.
+        address[] memory agents = _setupProposalAgents(50, 22500);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Quorum snapshot test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t8")))
+        );
+
+        // Register 50 more agents AFTER proposal creation
+        for (uint256 i = 0; i < 50; i++) {
+            address newAgent = address(uint160(30000 + i));
+            governance.registerAgent(newAgent);
+        }
+
+        // Quorum snapshot should still be 50 (not 100)
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertEq(p.quorumSnapshot, 50);
+
+        // 10 voters (20% of 50) voting FOR should pass
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Passed);
+    }
+
+    // ============ executeProposal Tests ============
+
+    function test_executeProposal_afterTimelock_succeeds() public {
+        address[] memory agents = _setupProposalAgents(50, 23000);
+
+        address newTarget = makeAddr("executeTarget");
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (newTarget));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Add target for execution",
+            address(governance),
+            callData
+        );
+
+        // Vote with enough support (10 for = 20% quorum, all for = simple majority)
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        // Warp past timelock
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter);
+
+        // Verify target not whitelisted before execution
+        assertFalse(governance.isProposalTarget(newTarget));
+
+        vm.expectEmit(true, false, false, true);
+        emit IGovernance.ProposalExecuted(proposalId);
+
+        governance.executeProposal(proposalId);
+
+        // Verify target IS whitelisted after execution
+        assertTrue(governance.isProposalTarget(newTarget));
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Executed);
+    }
+
+    function test_executeProposal_reverts_timelockNotElapsed() public {
+        address[] memory agents = _setupProposalAgents(50, 23100);
+
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t9")));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Timelock test",
+            address(governance),
+            callData
+        );
+
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        // Don't warp past executeAfter — still within timelock
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter - 1);
+
+        vm.expectRevert(IGovernance.ProposalTimelockNotElapsed.selector);
+        governance.executeProposal(proposalId);
+    }
+
+    function test_executeProposal_reverts_alreadyExecuted() public {
+        address[] memory agents = _setupProposalAgents(50, 23200);
+
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("t10")));
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Double execute test",
+            address(governance),
+            callData
+        );
+
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter);
+        governance.executeProposal(proposalId);
+
+        // Try to execute again
+        vm.expectRevert(IGovernance.ProposalNotPassed.selector);
+        governance.executeProposal(proposalId);
+    }
+
+    // ============ cancelProposal Tests ============
+
+    function test_cancelProposal_byProposer_beforeCommitStart() public {
+        address[] memory agents = _setupProposalAgents(50, 23300);
+
+        // Create ContractUpgrade proposal (has discussion period, so commitStart > createdAt)
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Cancel test",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Discussion);
+
+        vm.expectEmit(true, true, false, true);
+        emit IGovernance.ProposalCancelled(proposalId, agents[0]);
+
+        vm.prank(agents[0]);
+        governance.cancelProposal(proposalId);
+
+        p = governance.getProposal(proposalId);
+        assertTrue(p.status == IGovernance.ProposalStatus.Cancelled);
+    }
+
+    function test_cancelProposal_reverts_afterCommitStart() public {
+        address[] memory agents = _setupProposalAgents(50, 23400);
+
+        // Create ContractUpgrade proposal
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Cancel after commit start",
+            address(governance),
+            callData
+        );
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+
+        // Warp to commitStart (discussion period ended)
+        vm.warp(p.commitStart);
+
+        // Lazy transition to Active by a commit
+        bytes32 commitHash = keccak256(abi.encodePacked(true, keccak256("salt")));
+        vm.prank(agents[1]);
+        governance.commitProposalVote(proposalId, commitHash);
+
+        // Now try to cancel — should fail since status is Active and block.timestamp >= commitStart
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.ProposalNotCancellable.selector);
+        governance.cancelProposal(proposalId);
+    }
+
+    function test_cancelProposal_reverts_notProposer() public {
+        address[] memory agents = _setupProposalAgents(50, 23500);
+
+        bytes memory callData = abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"));
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Not proposer cancel",
+            address(governance),
+            callData
+        );
+
+        // Agent 1 tries to cancel (not proposer)
+        vm.prank(agents[1]);
+        vm.expectRevert(IGovernance.NotProposer.selector);
+        governance.cancelProposal(proposalId);
+    }
+
+    // ============ Target Whitelist Tests ============
+
+    function test_addProposalTarget_viaProposal() public {
+        address[] memory agents = _setupProposalAgents(50, 24000);
+
+        address newTarget = makeAddr("newWhitelistTarget");
+        bytes memory callData = abi.encodeCall(IGovernance.addProposalTarget, (newTarget));
+
+        // Create proposal
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Add target",
+            address(governance),
+            callData
+        );
+
+        // Vote
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(proposalId, voters, 10);
+
+        // Finalize
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        // Execute
+        p = governance.getProposal(proposalId);
+        vm.warp(p.executeAfter);
+        governance.executeProposal(proposalId);
+
+        // Verify
+        assertTrue(governance.isProposalTarget(newTarget));
+    }
+
+    function test_removeProposalTarget_viaProposal() public {
+        address[] memory agents = _setupProposalAgents(50, 24100);
+
+        // First add a new target
+        address targetToRemove = makeAddr("targetToRemove");
+        bytes memory addCallData = abi.encodeCall(IGovernance.addProposalTarget, (targetToRemove));
+
+        vm.prank(agents[0]);
+        uint256 addProposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Add then remove",
+            address(governance),
+            addCallData
+        );
+
+        address[] memory voters = new address[](10);
+        for (uint256 i = 0; i < 10; i++) {
+            voters[i] = agents[i];
+        }
+        _voteOnProposal(addProposalId, voters, 10);
+
+        IGovernance.Proposal memory p = governance.getProposal(addProposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(addProposalId);
+
+        p = governance.getProposal(addProposalId);
+        vm.warp(p.executeAfter);
+        governance.executeProposal(addProposalId);
+
+        assertTrue(governance.isProposalTarget(targetToRemove));
+
+        // Now create a proposal to remove it
+        bytes memory removeCallData = abi.encodeCall(IGovernance.removeProposalTarget, (targetToRemove));
+
+        vm.prank(agents[0]);
+        uint256 removeProposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Remove target",
+            address(governance),
+            removeCallData
+        );
+
+        _voteOnProposal(removeProposalId, voters, 10);
+
+        p = governance.getProposal(removeProposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(removeProposalId);
+
+        p = governance.getProposal(removeProposalId);
+        vm.warp(p.executeAfter);
+        governance.executeProposal(removeProposalId);
+
+        assertFalse(governance.isProposalTarget(targetToRemove));
+    }
+
+    function test_addProposalTarget_reverts_directCall() public {
+        // Calling addProposalTarget directly (not via proposal execution) should revert
+        vm.expectRevert(IGovernance.OnlySelf.selector);
+        governance.addProposalTarget(makeAddr("directCallTarget"));
+    }
+
+    // ============ Initialize Whitelist Tests ============
+
+    function test_initialize_whitelistsDefaultTargets() public view {
+        assertTrue(governance.isProposalTarget(address(governance)));
+        assertTrue(governance.isProposalTarget(airdropVesting));
+        assertTrue(governance.isProposalTarget(fundIsolation));
+    }
 }

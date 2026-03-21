@@ -167,7 +167,15 @@ interface IGovernance {
     error ProposalNotCancellable();
     error TargetAlreadyWhitelisted(address target);
     error TargetNotWhitelisted(address target);
+    error CannotRemoveSelf();
     error NotOwnerOrGateway();
+    error OnlySelf();
+    error ProposalNotPassed();
+    error ProposalExecutionFailed();
+    error ProposalCommitEnded();
+    error ProposalRevealNotStarted();
+    error ProposalRevealEnded();
+    error ProposalNotFinalized();
 
     // ============ Agent 管理 ============
 

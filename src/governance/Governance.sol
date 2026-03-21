@@ -36,6 +36,14 @@ contract Governance is
     uint256 public constant MAX_ASSET_NAME_LENGTH = Constants.MAX_ASSET_NAME_LENGTH;
     uint256 public constant MAX_UNIQUE_ASSETS = Constants.MAX_UNIQUE_ASSETS;
     uint256 public constant MAX_POSITION_BPS = Constants.MAX_POSITION_BPS;
+    uint256 public constant BASIS_POINTS = Constants.BASIS_POINTS;
+    uint256 public constant PARAM_CHANGE_TIMELOCK = Constants.PARAM_CHANGE_TIMELOCK;
+    uint256 public constant CONTRACT_UPGRADE_TIMELOCK = Constants.CONTRACT_UPGRADE_TIMELOCK;
+    uint256 public constant CROSS_POOL_TRANSFER_TIMELOCK = Constants.CROSS_POOL_TRANSFER_TIMELOCK;
+    uint256 public constant GENERAL_TIMELOCK = Constants.GENERAL_TIMELOCK;
+    uint256 public constant DISCUSSION_PERIOD = Constants.DISCUSSION_PERIOD;
+    uint256 public constant PROPOSAL_COMMIT_DURATION = Constants.PROPOSAL_COMMIT_DURATION;
+    uint256 public constant PROPOSAL_REVEAL_DURATION = Constants.PROPOSAL_REVEAL_DURATION;
 
     // ============ Storage ============
 
@@ -86,9 +94,22 @@ contract Governance is
     // Active round tracking (for pause compensation in Task 10)
     bytes32[] private _activeRoundIds;
 
+    // ============ Proposal Storage ============
+
+    mapping(uint256 => Proposal) private _proposals;
+    uint256 private _proposalCount;
+    mapping(uint256 => mapping(address => bytes32)) private _proposalCommits;
+    mapping(uint256 => mapping(address => bool)) private _proposalRevealed;
+
+    // Target whitelist
+    mapping(address => bool) private _proposalTargetWhitelist;
+
+    // Active proposal tracking (for pause compensation in Task 10)
+    uint256[] private _activeProposalIds;
+
     // ============ Storage Gap ============
 
-    uint256[30] private __gap;
+    uint256[23] private __gap;
 
     // ============ Constructor ============
 
@@ -123,6 +144,11 @@ contract Governance is
         airdropVesting = _airdropVesting;
         fundIsolation = _fundIsolation;
         maintainerMultisig = _maintainerMultisig;
+
+        // Initialize proposal target whitelist with M1/M2 contract addresses + self
+        _proposalTargetWhitelist[address(this)] = true;
+        _proposalTargetWhitelist[_airdropVesting] = true;
+        _proposalTargetWhitelist[_fundIsolation] = true;
     }
 
     // ============ Agent Management (External) ============
@@ -611,67 +637,283 @@ contract Governance is
         return _rounds[roundId];
     }
 
-    // ============ Proposal Stubs (External) ============
-    // TODO: Implement in subsequent tasks (Task 9-10)
+    // ============ Governance Proposals (External) ============
 
-    /// @notice Create a governance proposal — stub, to be implemented
-    function createProposal(ProposalType, string calldata, address, bytes calldata)
-        external
-        pure
-        returns (uint256)
-    {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Create a governance proposal
+    /// @param proposalType Proposal type (ParameterChange, ContractUpgrade, CrossPoolTransfer, General)
+    /// @param description Short description or IPFS URI
+    /// @param target Target contract address (must be whitelisted)
+    /// @param callData Calldata to execute on target
+    /// @return proposalId The new proposal's ID
+    function createProposal(
+        ProposalType proposalType,
+        string calldata description,
+        address target,
+        bytes calldata callData
+    ) external whenNotPaused returns (uint256 proposalId) {
+        {
+            AgentInfo storage info = _agents[_msgSender()];
+            if (!info.registered) revert NotRegistered();
+            if (!info.votingEnabled) revert VotingNotEnabled();
+        }
+
+        // Target whitelist check
+        if (!_proposalTargetWhitelist[target]) revert InvalidTarget(target);
+
+        // Self-upgrade protection
+        if (target == address(this) && callData.length >= 4) {
+            bytes4 sel = bytes4(callData[:4]);
+            if (sel == bytes4(0x3659cfe6) || sel == bytes4(0x4f1ef286)) {
+                if (proposalType != ProposalType.ContractUpgrade) {
+                    revert InvalidProposalTypeForTarget(ProposalType.ContractUpgrade, proposalType);
+                }
+            }
+        }
+
+        // Allocate proposal ID
+        proposalId = _proposalCount;
+        unchecked { ++_proposalCount; }
+
+        Proposal storage p = _proposals[proposalId];
+        p.id = proposalId;
+        p.proposalType = proposalType;
+        p.proposer = _msgSender();
+        p.description = description;
+        p.callData = callData;
+        p.target = target;
+        p.createdAt = block.timestamp;
+        p.quorumSnapshot = _registeredCount;
+
+        // Timing based on proposalType
+        if (proposalType == ProposalType.ContractUpgrade) {
+            p.commitStart = block.timestamp + DISCUSSION_PERIOD;
+            p.status = ProposalStatus.Discussion;
+        } else {
+            p.commitStart = block.timestamp;
+            p.status = ProposalStatus.Active;
+        }
+
+        p.commitEnd = p.commitStart + PROPOSAL_COMMIT_DURATION;
+        p.revealEnd = p.commitEnd + PROPOSAL_REVEAL_DURATION;
+        p.executeAfter = p.revealEnd + _timelockForType(proposalType);
+
+        _activeProposalIds.push(proposalId);
+
+        emit ProposalCreated(proposalId, proposalType, _msgSender());
     }
 
-    /// @notice Commit proposal vote — stub, to be implemented
-    function commitProposalVote(uint256, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Submit encrypted proposal vote (commit)
+    /// @param proposalId Proposal ID
+    /// @param commitHash keccak256(abi.encodePacked(support, salt))
+    function commitProposalVote(uint256 proposalId, bytes32 commitHash) external whenNotPaused {
+        address sender = _msgSender();
+        AgentInfo storage info = _agents[sender];
+        if (!info.registered) revert NotRegistered();
+        if (!info.votingEnabled) revert VotingNotEnabled();
+
+        Proposal storage p = _proposals[proposalId];
+
+        // Lazy Discussion → Active transition
+        if (p.status == ProposalStatus.Discussion) {
+            if (block.timestamp >= p.commitStart) {
+                p.status = ProposalStatus.Active;
+            } else {
+                revert ProposalInDiscussion();
+            }
+        }
+
+        if (p.status != ProposalStatus.Active) revert ProposalNotActive();
+
+        // Time check: must be before commitEnd
+        if (block.timestamp >= p.commitEnd) revert ProposalCommitEnded();
+
+        // Not already committed
+        if (_proposalCommits[proposalId][sender] != bytes32(0)) revert AlreadyCommitted();
+
+        _proposalCommits[proposalId][sender] = commitHash;
+
+        emit ProposalVoteCommitted(proposalId, sender, commitHash);
     }
 
-    /// @notice Reveal proposal vote — stub, to be implemented
-    function revealProposalVote(uint256, bool, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Reveal proposal vote
+    /// @param proposalId Proposal ID
+    /// @param support Whether the voter supports the proposal
+    /// @param salt Random salt used during commit
+    function revealProposalVote(uint256 proposalId, bool support, bytes32 salt) external whenNotPaused {
+        address sender = _msgSender();
+        AgentInfo storage info = _agents[sender];
+        if (!info.registered) revert NotRegistered();
+
+        Proposal storage p = _proposals[proposalId];
+
+        // Time check: must be in reveal window
+        if (block.timestamp < p.commitEnd) revert ProposalRevealNotStarted();
+        if (block.timestamp >= p.revealEnd) revert ProposalRevealEnded();
+
+        // Not already revealed
+        if (_proposalRevealed[proposalId][sender]) revert AlreadyRevealed();
+
+        // Hash match
+        bytes32 computedHash = keccak256(abi.encodePacked(support, salt));
+        if (computedHash != _proposalCommits[proposalId][sender]) revert CommitHashMismatch();
+
+        // Mark revealed
+        _proposalRevealed[proposalId][sender] = true;
+
+        // Update vote counts
+        if (support) {
+            unchecked { ++p.forVotes; }
+        } else {
+            unchecked { ++p.againstVotes; }
+        }
+
+        emit ProposalVoteRevealed(proposalId, sender, support);
     }
 
-    /// @notice Finalize a governance proposal — stub, to be implemented
-    function finalizeProposal(uint256) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Finalize a governance proposal after reveal period ends
+    /// @param proposalId Proposal ID
+    function finalizeProposal(uint256 proposalId) external {
+        Proposal storage p = _proposals[proposalId];
+
+        // Time check: must be past reveal end
+        if (block.timestamp < p.revealEnd) revert ProposalNotFinalized();
+
+        // Status must be Active
+        if (p.status != ProposalStatus.Active) revert ProposalNotActive();
+
+        uint256 totalVotes = p.forVotes + p.againstVotes;
+
+        // Check quorum based on proposalType
+        uint256 requiredQuorum;
+        if (p.proposalType == ProposalType.ContractUpgrade) {
+            requiredQuorum = p.quorumSnapshot * UPGRADE_QUORUM_BPS / BASIS_POINTS;
+        } else {
+            requiredQuorum = p.quorumSnapshot * QUORUM_BPS / BASIS_POINTS;
+        }
+
+        if (totalVotes < requiredQuorum) {
+            revert QuorumNotReached(requiredQuorum, totalVotes);
+        }
+
+        // Check pass condition
+        bool passed;
+        if (p.proposalType == ProposalType.ContractUpgrade) {
+            // Supermajority: forVotes >= totalVotes * SUPERMAJORITY_BPS / BASIS_POINTS
+            uint256 requiredFor = totalVotes * SUPERMAJORITY_BPS / BASIS_POINTS;
+            if (p.forVotes < requiredFor) {
+                // Quorum met but supermajority not reached → Rejected
+                p.status = ProposalStatus.Rejected;
+                _removeActiveProposal(proposalId);
+                emit ProposalFinalized(proposalId, ProposalStatus.Rejected);
+                return;
+            }
+            passed = true;
+        } else {
+            // Simple majority: forVotes > againstVotes (strict >)
+            passed = p.forVotes > p.againstVotes;
+        }
+
+        if (passed) {
+            p.status = ProposalStatus.Passed;
+            emit ProposalFinalized(proposalId, ProposalStatus.Passed);
+        } else {
+            p.status = ProposalStatus.Rejected;
+            emit ProposalFinalized(proposalId, ProposalStatus.Rejected);
+        }
+
+        _removeActiveProposal(proposalId);
     }
 
-    /// @notice Execute a passed proposal — stub, to be implemented
-    function executeProposal(uint256) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Execute a passed proposal after timelock
+    /// @param proposalId Proposal ID
+    function executeProposal(uint256 proposalId) external whenNotPaused {
+        Proposal storage p = _proposals[proposalId];
+
+        // Status must be Passed
+        if (p.status != ProposalStatus.Passed) revert ProposalNotPassed();
+
+        // Time check: must be past executeAfter
+        if (block.timestamp < p.executeAfter) revert ProposalTimelockNotElapsed();
+
+        // Set status to Executed before external call (CEI pattern)
+        p.status = ProposalStatus.Executed;
+
+        // Execute the call
+        (bool success, ) = p.target.call(p.callData);
+        if (!success) revert ProposalExecutionFailed();
+
+        emit ProposalExecuted(proposalId);
     }
 
-    /// @notice Cancel a proposal — stub, to be implemented
-    function cancelProposal(uint256) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Cancel a proposal (only proposer, before commit starts)
+    /// @param proposalId Proposal ID
+    function cancelProposal(uint256 proposalId) external {
+        Proposal storage p = _proposals[proposalId];
+
+        address sender = _msgSender();
+        if (sender != p.proposer) revert NotProposer();
+
+        // Cancellable if: status == Discussion OR block.timestamp < commitStart
+        if (p.status != ProposalStatus.Discussion && block.timestamp >= p.commitStart) {
+            revert ProposalNotCancellable();
+        }
+
+        p.status = ProposalStatus.Cancelled;
+        _removeActiveProposal(proposalId);
+
+        emit ProposalCancelled(proposalId, sender);
     }
 
-    /// @notice Add proposal target to whitelist — stub, to be implemented
-    function addProposalTarget(address) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Add a target address to the proposal whitelist
+    /// @param target Address to whitelist
+    /// @dev Only callable via executed proposal (msg.sender == address(this))
+    function addProposalTarget(address target) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        if (target == address(0)) revert ZeroAddress();
+        if (_proposalTargetWhitelist[target]) revert TargetAlreadyWhitelisted(target);
+
+        _proposalTargetWhitelist[target] = true;
+
+        emit ProposalTargetAdded(target);
     }
 
-    /// @notice Remove proposal target from whitelist — stub, to be implemented
-    function removeProposalTarget(address) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Remove a target address from the proposal whitelist
+    /// @param target Address to remove
+    /// @dev Only callable via executed proposal (msg.sender == address(this))
+    function removeProposalTarget(address target) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        if (!_proposalTargetWhitelist[target]) revert TargetNotWhitelisted(target);
+        if (target == address(this)) revert CannotRemoveSelf();
+
+        _proposalTargetWhitelist[target] = false;
+
+        emit ProposalTargetRemoved(target);
     }
 
-    /// @notice Check if address is a proposal target — stub, to be implemented
-    function isProposalTarget(address) external pure returns (bool) {
-        return false;
+    /// @notice Check if an address is in the proposal target whitelist
+    /// @param target Address to check
+    /// @return True if the address is whitelisted
+    function isProposalTarget(address target) external view returns (bool) {
+        return _proposalTargetWhitelist[target];
     }
 
-    /// @notice Get proposal info — stub, to be implemented
-    function getProposal(uint256) external pure returns (Proposal memory) {
-        Proposal memory proposal;
-        return proposal;
+    /// @notice Get proposal information
+    /// @param proposalId Proposal ID
+    /// @return Proposal struct
+    function getProposal(uint256 proposalId) external view returns (Proposal memory) {
+        return _proposals[proposalId];
     }
 
-    /// @notice Get total proposal count — stub, to be implemented
-    function proposalCount() external pure returns (uint256) {
-        return 0;
+    /// @notice Get total proposal count
+    /// @return Total number of proposals created
+    function proposalCount() external view returns (uint256) {
+        return _proposalCount;
+    }
+
+    /// @notice Get the list of active proposal IDs
+    /// @return Array of active proposal IDs
+    function getActiveProposalIds() external view returns (uint256[] memory) {
+        return _activeProposalIds;
     }
 
     // ============ Emergency Pause Stubs (External) ============
@@ -891,6 +1133,35 @@ contract Governance is
                 return;
             }
             unchecked { ++i; }
+        }
+    }
+
+    /// @dev Remove a proposal from the active proposals array (swap with last and pop)
+    /// @param proposalId Proposal to remove
+    function _removeActiveProposal(uint256 proposalId) internal {
+        uint256 len = _activeProposalIds.length;
+        for (uint256 i = 0; i < len;) {
+            if (_activeProposalIds[i] == proposalId) {
+                _activeProposalIds[i] = _activeProposalIds[len - 1];
+                _activeProposalIds.pop();
+                return;
+            }
+            unchecked { ++i; }
+        }
+    }
+
+    /// @dev Get the timelock duration for a proposal type
+    /// @param proposalType The proposal type
+    /// @return timelock Duration in seconds
+    function _timelockForType(ProposalType proposalType) internal pure returns (uint256 timelock) {
+        if (proposalType == ProposalType.ParameterChange) {
+            return PARAM_CHANGE_TIMELOCK;
+        } else if (proposalType == ProposalType.ContractUpgrade) {
+            return CONTRACT_UPGRADE_TIMELOCK;
+        } else if (proposalType == ProposalType.CrossPoolTransfer) {
+            return CROSS_POOL_TRANSFER_TIMELOCK;
+        } else {
+            return GENERAL_TIMELOCK;
         }
     }
 
