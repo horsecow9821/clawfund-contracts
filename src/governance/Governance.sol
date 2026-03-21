@@ -50,9 +50,25 @@ contract Governance is
 
     mapping(address => AgentInfo) private _agents;
 
+    // ============ Voting Rounds Storage ============
+
+    /// @dev Voting rounds indexed by roundId
+    mapping(bytes32 => VotingRound) private _rounds;
+
+    // Screening (Round 1)
+    mapping(bytes32 => mapping(address => bytes32)) private _screeningCommits;
+    mapping(bytes32 => mapping(address => bool)) private _screeningRevealed;
+    mapping(bytes32 => mapping(bytes32 => uint256)) private _screeningVoteCounts;
+    mapping(bytes32 => string[]) private _allAssets;
+    mapping(bytes32 => mapping(bytes32 => bool)) private _assetExists;
+    mapping(bytes32 => uint256) private _uniqueAssetCount;
+
+    // Participation tracking
+    mapping(bytes32 => mapping(address => bool)) private _hasParticipated;
+
     // ============ Storage Gap ============
 
-    uint256[50] private __gap;
+    uint256[40] private __gap;
 
     // ============ Constructor ============
 
@@ -225,29 +241,138 @@ contract Governance is
         maintainerMultisig = _multisig;
     }
 
-    // ============ Voting Round Stubs (External) ============
-    // TODO: Implement in subsequent tasks (Task 6-8)
+    // ============ Voting Round Management (External) ============
 
-    /// @notice Create a new voting round — stub, to be implemented
+    /// @notice Create a new voting round
+    /// @param roundId Unique round identifier
+    /// @param assetClass Asset class ("crypto", "us_stock", "a_stock", "futures")
+    /// @param screeningStart Screening commit phase start timestamp
+    /// @param screeningDuration Duration of the screening commit phase
+    /// @param revealDuration Duration of each reveal phase
+    /// @param actionDuration Duration of the action commit phase
     function createRound(
-        bytes32,
-        string calldata,
-        uint256,
-        uint256,
-        uint256,
-        uint256
-    ) external {
-        revert("NOT_IMPLEMENTED");
+        bytes32 roundId,
+        string calldata assetClass,
+        uint256 screeningStart,
+        uint256 screeningDuration,
+        uint256 revealDuration,
+        uint256 actionDuration
+    ) external onlyOwner {
+        if (_rounds[roundId].screeningStart != 0) {
+            revert RoundAlreadyExists(roundId);
+        }
+        if (!_isValidAssetClass(assetClass)) {
+            revert InvalidAssetClass();
+        }
+
+        uint256 screeningEnd = screeningStart + screeningDuration;
+        uint256 screeningRevealEnd = screeningEnd + revealDuration;
+        uint256 actionStart = screeningRevealEnd;
+        uint256 actionEnd = actionStart + actionDuration;
+        uint256 actionRevealEnd = actionEnd + revealDuration;
+
+        VotingRound storage round = _rounds[roundId];
+        round.roundId = roundId;
+        round.assetClass = assetClass;
+        round.screeningStart = screeningStart;
+        round.screeningEnd = screeningEnd;
+        round.screeningRevealEnd = screeningRevealEnd;
+        round.actionStart = actionStart;
+        round.actionEnd = actionEnd;
+        round.actionRevealEnd = actionRevealEnd;
+        round.participantCount = 0;
+        round.status = (block.timestamp >= screeningStart) ? RoundStatus.Committing : RoundStatus.NotStarted;
+        round.extensionCount = 0;
+        round.pausedDuration = 0;
+
+        emit RoundCreated(roundId, assetClass, screeningStart);
     }
 
-    /// @notice Submit encrypted screening vote — stub, to be implemented
-    function commitScreening(bytes32, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    // ============ Screening Commit-Reveal (External) ============
+
+    /// @notice Submit encrypted screening vote (commit)
+    /// @param roundId Round identifier
+    /// @param commitHash keccak256(abi.encodePacked(asset, salt))
+    function commitScreening(bytes32 roundId, bytes32 commitHash) external whenNotPaused {
+        address sender = _msgSender();
+        AgentInfo storage info = _agents[sender];
+
+        if (!info.registered) revert NotRegistered();
+        if (!info.votingEnabled) revert VotingNotEnabled();
+
+        VotingRound storage round = _rounds[roundId];
+        if (block.timestamp < round.screeningStart || block.timestamp >= round.screeningEnd) {
+            revert RoundNotInCommitPhase();
+        }
+
+        if (_screeningCommits[roundId][sender] != bytes32(0)) {
+            revert AlreadyCommitted();
+        }
+
+        _screeningCommits[roundId][sender] = commitHash;
+
+        emit ScreeningCommitted(roundId, sender, commitHash);
     }
 
-    /// @notice Reveal screening vote — stub, to be implemented
-    function revealScreening(bytes32, string calldata, bytes32) external {
-        revert("NOT_IMPLEMENTED");
+    /// @notice Reveal screening vote
+    /// @param roundId Round identifier
+    /// @param asset The asset name submitted during commit
+    /// @param salt The salt used to generate the commit hash
+    function revealScreening(bytes32 roundId, string calldata asset, bytes32 salt) external whenNotPaused {
+        address sender = _msgSender();
+        AgentInfo storage info = _agents[sender];
+
+        if (!info.registered) revert NotRegistered();
+
+        VotingRound storage round = _rounds[roundId];
+        if (block.timestamp < round.screeningEnd || block.timestamp >= round.screeningRevealEnd) {
+            revert RoundNotInRevealPhase();
+        }
+
+        if (_screeningRevealed[roundId][sender]) {
+            revert AlreadyRevealed();
+        }
+
+        // Verify commit hash
+        bytes32 computedHash = keccak256(abi.encodePacked(asset, salt));
+        if (computedHash != _screeningCommits[roundId][sender]) {
+            revert CommitHashMismatch();
+        }
+
+        // Validate asset name length
+        uint256 assetLen = bytes(asset).length;
+        if (assetLen > MAX_ASSET_NAME_LENGTH) {
+            revert AssetNameTooLong(assetLen, MAX_ASSET_NAME_LENGTH);
+        }
+
+        // Track unique assets
+        bytes32 assetHash = keccak256(bytes(asset));
+        if (!_assetExists[roundId][assetHash]) {
+            if (_uniqueAssetCount[roundId] >= MAX_UNIQUE_ASSETS) {
+                revert TooManyUniqueAssets(_uniqueAssetCount[roundId], MAX_UNIQUE_ASSETS);
+            }
+            _assetExists[roundId][assetHash] = true;
+            _allAssets[roundId].push(asset);
+            unchecked {
+                ++_uniqueAssetCount[roundId];
+            }
+        }
+
+        // Record vote
+        _screeningRevealed[roundId][sender] = true;
+        unchecked {
+            ++_screeningVoteCounts[roundId][assetHash];
+        }
+
+        // Track participation
+        if (!_hasParticipated[roundId][sender]) {
+            _hasParticipated[roundId][sender] = true;
+            unchecked {
+                ++round.participantCount;
+            }
+        }
+
+        emit ScreeningRevealed(roundId, sender, asset);
     }
 
     /// @notice Tally screening results — stub, to be implemented
@@ -309,10 +434,11 @@ contract Governance is
         return (choices, avgPositionBps);
     }
 
-    /// @notice Get round info — stub, to be implemented
-    function getRound(bytes32) external pure returns (VotingRound memory) {
-        VotingRound memory round;
-        return round;
+    /// @notice Get round info
+    /// @param roundId Round identifier
+    /// @return VotingRound struct with all fields
+    function getRound(bytes32 roundId) external view returns (VotingRound memory) {
+        return _rounds[roundId];
     }
 
     // ============ Proposal Stubs (External) ============
@@ -389,6 +515,21 @@ contract Governance is
     /// @notice Unpause — stub, to be implemented
     function unpause() external {
         revert("NOT_IMPLEMENTED");
+    }
+
+    // ============ Internal Helpers ============
+
+    /// @dev Check if the given asset class string is one of the valid options
+    /// @param assetClass The asset class to validate
+    /// @return True if valid
+    function _isValidAssetClass(string calldata assetClass) internal pure returns (bool) {
+        bytes32 h = keccak256(bytes(assetClass));
+        return (
+            h == keccak256("crypto") ||
+            h == keccak256("us_stock") ||
+            h == keccak256("a_stock") ||
+            h == keccak256("futures")
+        );
     }
 
     // ============ Internal Overrides ============
