@@ -113,4 +113,29 @@ contract TreasuryInvariantTest is Test {
         uint256 expectedBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
         assertEq(treasury.currentYearBudget(), expectedBudget);
     }
+
+    /// @notice Proposal state is consistent with signature count
+    function invariant_proposalStateIsConsistent() public view {
+        uint256 count = treasury.proposalCount();
+        uint256 signerTotal = treasury.signerCount();
+        uint256 thresh = treasury.threshold();
+
+        for (uint256 i; i < count; i++) {
+            ITreasury.SpendingProposal memory p = treasury.getProposal(i);
+            uint256 sigCount = p.signatures.length;
+
+            // If executed, must have had enough signatures
+            if (p.status == ITreasury.ProposalStatus.Executed) {
+                assertGe(sigCount, thresh);
+            }
+
+            // If still pending, has not reached threshold
+            if (p.status == ITreasury.ProposalStatus.Pending) {
+                assertLt(sigCount, thresh);
+            }
+
+            // Signature count can never exceed total signers
+            assertLe(sigCount, signerTotal);
+        }
+    }
 }

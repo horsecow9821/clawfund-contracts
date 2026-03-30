@@ -57,4 +57,32 @@ contract LiquidityVestingFuzzTest is Test {
         uint256 releasable = vesting.computeReleasable();
         assertEq(releasable, ALLOCATION);
     }
+
+    /// @notice Two releases at different times never exceed allocation
+    function testFuzz_multipleReleases_neverExceedAllocation(uint256 time1, uint256 time2) public {
+        // First release in first half of vesting
+        time1 = bound(time1, CLIFF + 1, CLIFF + VESTING / 2);
+        // Second release in second half through post-vesting
+        time2 = bound(time2, CLIFF + VESTING / 2 + 1, CLIFF + VESTING + 365 days);
+
+        uint256 multisigBefore = token.balanceOf(multisig);
+
+        // First release
+        vm.warp(block.timestamp + time1);
+        vesting.release();
+        uint256 released1 = vesting.released();
+        assertGt(released1, 0);
+
+        // Second release
+        vm.warp(block.timestamp + time2 - time1);
+        vesting.release();
+        uint256 released2 = vesting.released();
+
+        // Cumulative released must never exceed allocation
+        assertLe(released2, ALLOCATION);
+
+        // Actual token transfer must match released accounting
+        uint256 multisigAfter = token.balanceOf(multisig);
+        assertEq(multisigAfter - multisigBefore, released2);
+    }
 }

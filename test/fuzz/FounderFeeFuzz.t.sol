@@ -44,16 +44,32 @@ contract FounderFeeFuzzTest is Test {
         assertEq(token.balanceOf(address(founderFee)), expected);
     }
 
-    /// @notice burned + founderAmount + remaining = totalFee precision property
+    /// @notice Precision: founderAmount + remaining = totalFee, verified via actual contract call
     function testFuzz_receiveFee_precision(uint256 totalFee) public {
-        totalFee = bound(totalFee, 200, 1_000_000 * 1e18);
+        totalFee = bound(totalFee, 200, token.balanceOf(alice));
 
-        uint256 founderAmount = (totalFee * 50) / 10_000;
+        uint256 expectedFounder = (totalFee * 50) / 10_000;
+        if (expectedFounder == 0) return;
+
+        uint256 aliceBefore = token.balanceOf(alice);
+
+        vm.prank(alice);
+        token.approve(address(founderFee), expectedFounder);
+
+        vm.prank(alice);
+        uint256 founderAmount = founderFee.receiveFee(totalFee, keccak256("PRECISION"));
+
+        uint256 aliceAfter = token.balanceOf(alice);
+        uint256 contractBal = token.balanceOf(address(founderFee));
+
+        // Contract received exactly founderAmount
+        assertEq(contractBal, founderAmount);
+        // Alice paid exactly founderAmount
+        assertEq(aliceBefore - aliceAfter, founderAmount);
+        // founderAmount + remaining = totalFee (precision property)
         uint256 remaining = totalFee - founderAmount;
-
-        // Precision: founderAmount + remaining must always equal totalFee
         assertEq(founderAmount + remaining, totalFee);
-        // founderAmount must be <= 0.5% of totalFee (no rounding up)
+        // founderAmount never rounds up beyond 0.5%
         assertLe(founderAmount * 10_000, totalFee * 50);
     }
 
