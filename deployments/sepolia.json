@@ -1,0 +1,16 @@
+{
+  "chainId": 84532,
+  "network": "base-sepolia",
+  "deployedAt": "2026-03-31T00:00:00Z",
+  "contracts": {
+    "OPCToken": "0xcdCF37eEd3f1966262f51372acd0ee0e4d9808a6",
+    "ManualPriceOracle": "0x3F3fC0A0F267f1B053A17f57557f3020503bA0d6",
+    "FounderVesting": "0xcd4Fb1F9e589FaAa548Ad030744EbD823F0335c8",
+    "FounderFee": "0x07D0b52f7A33B82E549005DCaE970193B023975e",
+    "BurnManager": "0x5b53e27a2069d4ac529bfb231A58e82424641BfC",
+    "FundIsolation": "0x51F002BcbDBc013161812d7E47539F2119eC6af4",
+    "Treasury": "0x32362B9373B395834211c451480a90eE852c5aD2",
+    "AirdropVesting": "0x2B1FeA9f41604695EA9Ae2981D42e28099F3A204",
+    "LiquidityVesting": "0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A"
+  }
+}
