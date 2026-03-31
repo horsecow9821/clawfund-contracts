@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Script, console} from "forge-std/Script.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+
+import {Governance} from "../../src/governance/Governance.sol";
+import {IdentityGateway} from "../../src/governance/IdentityGateway.sol";
+import {FundIsolation} from "../../src/isolation/FundIsolation.sol";
+
+/// @title DeployM2Phase1 - Deploy new M2 contracts (Deployer key only)
+/// @notice Deploys Governance proxy, IdentityGateway, and FundIsolation v2 impl.
+///         Does NOT upgrade or configure M1 contracts (requires multisig/Ledger).
+///         Phase 2 transactions must be signed by the multisig owner via Ledger.
+contract DeployM2Phase1 is Script {
+    function run() external {
+        uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        address deployer = vm.addr(deployerKey);
+
+        address fundIsolationProxy = vm.envAddress("FUND_ISOLATION_PROXY");
+        address airdropVestingProxy = vm.envAddress("AIRDROP_VESTING_PROXY");
+        address trustedForwarder = vm.envAddress("TRUSTED_FORWARDER");
+        address verifierHotWallet = vm.envAddress("VERIFIER_HOT_WALLET");
+        address multisig = vm.envAddress("MULTISIG_ADDRESS");
+
+        console.log("=== DeployM2 Phase 1: Deploy New Contracts ===");
+        console.log("Deployer:", deployer);
+        console.log("Multisig (owner):", multisig);
+
+        vm.startBroadcast(deployerKey);
+
+        // 1. Deploy new FundIsolation implementation (for later upgrade by multisig)
+        FundIsolation fundIsolationV2 = new FundIsolation();
+        console.log("FundIsolation v2 impl:", address(fundIsolationV2));
+
+        // 2. Deploy Governance implementation + proxy
+        Governance govImpl = new Governance(trustedForwarder);
+        console.log("Governance impl:", address(govImpl));
+
+        bytes memory initData = abi.encodeCall(
+            Governance.initialize,
+            (multisig, airdropVestingProxy, fundIsolationProxy, multisig)
+        );
+        ERC1967Proxy govProxy = new ERC1967Proxy(address(govImpl), initData);
+        Governance governance = Governance(address(govProxy));
+        console.log("Governance proxy:", address(govProxy));
+
+        // 3. Deploy IdentityGateway (immutable)
+        IdentityGateway gateway = new IdentityGateway(address(governance), verifierHotWallet, multisig);
+        console.log("IdentityGateway:", address(gateway));
+
+        // 4. Configure Governance — set IdentityGateway
+        //    (Governance owner is multisig, but deployer is owner during this tx
+        //     because initialize sets owner to multisig... wait, let me check)
+        //    Actually, Governance.initialize sets owner to multisig, so only multisig can call this.
+        //    This must go to Phase 2.
+
+        vm.stopBroadcast();
+
+        // Log Phase 2 instructions
+        console.log("");
+        console.log("=== Phase 1 Complete ===");
+        console.log("=== Phase 2: Multisig (Ledger) must execute these transactions ===");
+        console.log("");
+        console.log("TX 1: FundIsolation.upgradeToAndCall(newImpl, '')");
+        console.log("  To:", fundIsolationProxy);
+        console.log("  NewImpl:", address(fundIsolationV2));
+        console.log("");
+        console.log("TX 2: Governance.setIdentityGateway(gateway)");
+        console.log("  To:", address(govProxy));
+        console.log("  Gateway:", address(gateway));
+        console.log("");
+        console.log("TX 3: AirdropVesting.setVoteOracle(governance)");
+        console.log("  To:", airdropVestingProxy);
+        console.log("  Governance:", address(govProxy));
+        console.log("");
+        console.log("TX 4: BurnManager.setGovernance(governance)");
+        console.log("  To:", vm.envAddress("BURN_MANAGER_PROXY"));
+        console.log("  Governance:", address(govProxy));
+        console.log("");
+        console.log("TX 5: FundIsolation.setGovernance(governance)");
+        console.log("  To:", fundIsolationProxy);
+        console.log("  Governance:", address(govProxy));
+    }
+}

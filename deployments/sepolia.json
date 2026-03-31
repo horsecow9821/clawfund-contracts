@@ -11,6 +11,8 @@
     "FundIsolation": "0x51F002BcbDBc013161812d7E47539F2119eC6af4",
     "Treasury": "0x32362B9373B395834211c451480a90eE852c5aD2",
     "AirdropVesting": "0x2B1FeA9f41604695EA9Ae2981D42e28099F3A204",
-    "LiquidityVesting": "0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A"
+    "LiquidityVesting": "0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A",
+    "Governance": "0xb6F7B3d05958b7D9cb4Dc3dfe5d8E4e70Cc14100",
+    "IdentityGateway": "0x9493ac82942F27f70f3f8697b5efbE4a4cd02844"
   }
 }
