@@ -1,0 +1,200 @@
+'forge clean' running (wd: /home/ubuntu/clawfund/contracts)
+'forge config --json' running
+'forge build --build-info --skip ./test/** ./script/** --force' running (wd: /home/ubuntu/clawfund/contracts)
+INFO:Detectors:
+Detector: incorrect-equality
+FounderFee.withdraw() (src/fee/FounderFee.sol#52-60) uses a dangerous strict equality:
+	- balance == 0 (src/fee/FounderFee.sol#54)
+AirdropVesting.recordActivity(address) (src/vesting/AirdropVesting.sol#163-188) uses a dangerous strict equality:
+	- alloc.activeDayCount == REQUIRED_ACTIVE_DAYS (src/vesting/AirdropVesting.sol#183)
+FounderVesting.release() (src/vesting/FounderVesting.sol#39-49) uses a dangerous strict equality:
+	- amount == 0 (src/vesting/FounderVesting.sol#44)
+LiquidityVesting.release() (src/vesting/LiquidityVesting.sol#56-65) uses a dangerous strict equality:
+	- amount == 0 (src/vesting/LiquidityVesting.sol#60)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#dangerous-strict-equalities
+INFO:Detectors:
+Detector: uninitialized-local
+OPCToken.distributeTo(address[],uint256[]).total (src/token/OPCToken.sol#37) is a local variable never initialized
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#uninitialized-local-variables
+INFO:Detectors:
+Detector: shadowing-local
+IOPCToken.setBurnManager(address).burnManager (src/interfaces/IOPCToken.sol#56) shadows:
+	- IOPCToken.burnManager() (src/interfaces/IOPCToken.sol#47) (function)
+IOPCToken.setAirdropVesting(address).airdropVesting (src/interfaces/IOPCToken.sol#57) shadows:
+	- IOPCToken.airdropVesting() (src/interfaces/IOPCToken.sol#48) (function)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#local-variable-shadowing
+INFO:Detectors:
+Detector: calls-loop
+IdentityGateway.registerAgentBatch(address[]) (src/governance/IdentityGateway.sol#40-45) has external calls inside a loop: IGovernance(governance).registerAgent(agents[i]) (src/governance/IdentityGateway.sol#42)
+OPCToken._update(address,address,uint256) (src/token/OPCToken.sol#184-200) has external calls inside a loop: allowed = IAirdropVesting(_airdropVesting).checkTransfer(from,value) (src/token/OPCToken.sol#195)
+	Calls stack containing the loop:
+		OPCToken.distributeTo(address[],uint256[])
+		ERC20._mint(address,uint256)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation/#calls-inside-a-loop
+INFO:Detectors:
+Detector: reentrancy-benign
+Reentrancy in BurnManager.burnFee(address,uint256) (src/burn/BurnManager.sol#55-68):
+	External calls:
+	- token.burnFrom(from,burnAmount) (src/burn/BurnManager.sol#62)
+	State variables written after the call(s):
+	- totalBurned += burnAmount (src/burn/BurnManager.sol#63)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#reentrancy-vulnerabilities-3
+INFO:Detectors:
+Detector: reentrancy-events
+Reentrancy in BurnManager.burnFee(address,uint256) (src/burn/BurnManager.sol#55-68):
+	External calls:
+	- token.burnFrom(from,burnAmount) (src/burn/BurnManager.sol#62)
+	Event emitted after the call(s):
+	- FeeBurned(from,feeAmount,burnAmount,rate) (src/burn/BurnManager.sol#67)
+Reentrancy in AirdropVesting.claimAirdrop(uint8) (src/vesting/AirdropVesting.sol#84-120):
+	External calls:
+	- IFundIsolation(fundIsolation).withdraw(AIRDROP_POOL_ID,msg.sender,tierAmount) (src/vesting/AirdropVesting.sol#117)
+	Event emitted after the call(s):
+	- AirdropAllocated(msg.sender,tierAmount,instantAmount) (src/vesting/AirdropVesting.sol#119)
+Reentrancy in Governance.claimVoteCredit(bytes32) (src/governance/Governance.sol#551-586):
+	External calls:
+	- IAirdropVesting(airdropVesting).recordVote(caller) (src/governance/Governance.sol#582)
+	Event emitted after the call(s):
+	- VoteCreditClaimed(roundId,caller) (src/governance/Governance.sol#585)
+Reentrancy in Governance.executeProposal(uint256) (src/governance/Governance.sol#835-873):
+	External calls:
+	- (success,None) = p.target.call(p.callData) (src/governance/Governance.sol#869)
+	Event emitted after the call(s):
+	- ProposalExecuted(proposalId) (src/governance/Governance.sol#872)
+Reentrancy in Treasury.executeSpending(uint256) (src/treasury/Treasury.sol#153-182):
+	External calls:
+	- IFundIsolation(fundIsolation).withdraw(TREASURY_POOL_ID,proposal.recipient,proposal.amount) (src/treasury/Treasury.sol#179)
+	Event emitted after the call(s):
+	- SpendingExecuted(proposalId) (src/treasury/Treasury.sol#181)
+Reentrancy in IdentityGateway.registerAgentBatch(address[]) (src/governance/IdentityGateway.sol#40-45):
+	External calls:
+	- IGovernance(governance).registerAgent(agents[i]) (src/governance/IdentityGateway.sol#42)
+	Event emitted after the call(s):
+	- AgentRegisteredViaGateway(agents[i],msg.sender) (src/governance/IdentityGateway.sol#43)
+Reentrancy in IdentityGateway.registerAgentOn(address) (src/governance/IdentityGateway.sol#33-36):
+	External calls:
+	- IGovernance(governance).registerAgent(agent) (src/governance/IdentityGateway.sol#34)
+	Event emitted after the call(s):
+	- AgentRegisteredViaGateway(agent,msg.sender) (src/governance/IdentityGateway.sol#35)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#reentrancy-vulnerabilities-4
+INFO:Detectors:
+Detector: timestamp
+Governance.enableVoting() (src/governance/Governance.sol#193-212) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < readyAt (src/governance/Governance.sol#201)
+Governance.createRound(bytes32,string,uint256,uint256,uint256,uint256) (src/governance/Governance.sol#305-343) uses timestamp for comparisons
+	Dangerous comparisons:
+	- (block.timestamp >= screeningStart) (src/governance/Governance.sol#336)
+Governance.commitScreening(bytes32,bytes32) (src/governance/Governance.sol#350-369) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < round.screeningStart || block.timestamp >= round.screeningEnd (src/governance/Governance.sol#358)
+Governance.revealScreening(bytes32,string,bytes32) (src/governance/Governance.sol#375-430) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < round.screeningEnd || block.timestamp >= round.screeningRevealEnd (src/governance/Governance.sol#382)
+Governance.finalizeRound(bytes32) (src/governance/Governance.sol#508-546) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < round.actionRevealEnd (src/governance/Governance.sol#512)
+Governance.commitProposalVote(uint256,bytes32) (src/governance/Governance.sol#714-742) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp >= p.commitStart (src/governance/Governance.sol#724)
+	- block.timestamp >= p.commitEnd (src/governance/Governance.sol#734)
+Governance.revealProposalVote(uint256,bool,bytes32) (src/governance/Governance.sol#748-777) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < p.commitEnd (src/governance/Governance.sol#756)
+	- block.timestamp >= p.revealEnd (src/governance/Governance.sol#757)
+Governance.finalizeProposal(uint256) (src/governance/Governance.sol#781-831) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < p.revealEnd (src/governance/Governance.sol#785)
+Governance.executeProposal(uint256) (src/governance/Governance.sol#835-873) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < p.executeAfter (src/governance/Governance.sol#842)
+Governance.cancelProposal(uint256) (src/governance/Governance.sol#877-892) uses timestamp for comparisons
+	Dangerous comparisons:
+	- p.status != ProposalStatus.Discussion && block.timestamp >= p.commitStart (src/governance/Governance.sol#884)
+Governance._tallyScreening(bytes32) (src/governance/Governance.sol#1003-1055) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < round.screeningRevealEnd (src/governance/Governance.sol#1007)
+Governance._commitAction(bytes32,bytes32,bytes32,address) (src/governance/Governance.sol#1062-1096) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp >= round.screeningRevealEnd (src/governance/Governance.sol#1071)
+	- block.timestamp < round.actionStart || block.timestamp >= round.actionEnd (src/governance/Governance.sol#1079)
+Governance._revealAction(bytes32,string,IGovernance.ActionChoice,uint256,bytes32,address) (src/governance/Governance.sol#1105-1171) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < round.actionEnd || block.timestamp >= round.actionRevealEnd (src/governance/Governance.sol#1119)
+FundIsolation.executeCrossPoolTransfer(uint256) (src/isolation/FundIsolation.sol#181-207) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < transfer.executeAfter (src/isolation/FundIsolation.sol#187)
+	- block.timestamp > transfer.expiresAt (src/isolation/FundIsolation.sol#190)
+ManualPriceOracle.setPrice(uint256) (src/oracle/ManualPriceOracle.sol#61-81) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp >= anchorTimestamp + ANCHOR_PERIOD (src/oracle/ManualPriceOracle.sol#70)
+ManualPriceOracle.getPrice() (src/oracle/ManualPriceOracle.sol#100-103) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp > _lastUpdated + maxStaleness (src/oracle/ManualPriceOracle.sol#101)
+ManualPriceOracle._getValidPrice() (src/oracle/ManualPriceOracle.sol#130-133) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp > _lastUpdated + maxStaleness (src/oracle/ManualPriceOracle.sol#131)
+OPCToken.lock(address,uint256,uint256) (src/token/OPCToken.sol#92-98) uses timestamp for comparisons
+	Dangerous comparisons:
+	- unlockTime <= block.timestamp (src/token/OPCToken.sol#94)
+OPCToken.unlock(address,uint256) (src/token/OPCToken.sol#103-118) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < lockInfo.unlockTime (src/token/OPCToken.sol#108)
+Treasury.executeSpending(uint256) (src/treasury/Treasury.sol#153-182) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < proposal.executeAfter (src/treasury/Treasury.sol#165)
+	- block.timestamp > proposal.expiresAt (src/treasury/Treasury.sol#168)
+Treasury.resetAnnualBudget() (src/treasury/Treasury.sol#201-215) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < yearStartTime + 31536000 (src/treasury/Treasury.sol#202)
+AirdropVesting.claimAirdrop(uint8) (src/vesting/AirdropVesting.sol#84-120) uses timestamp for comparisons
+	Dangerous comparisons:
+	- _allocations[msg.sender].totalAmount > 0 (src/vesting/AirdropVesting.sol#86)
+AirdropVesting.recordActivity(address) (src/vesting/AirdropVesting.sol#163-188) uses timestamp for comparisons
+	Dangerous comparisons:
+	- alloc.lastActivityTime == 0 || currentDay != lastDay (src/vesting/AirdropVesting.sol#173)
+	- alloc.activeDayCount == REQUIRED_ACTIVE_DAYS (src/vesting/AirdropVesting.sol#183)
+AirdropVesting.getAllocation(address) (src/vesting/AirdropVesting.sol#280-285) uses timestamp for comparisons
+	Dangerous comparisons:
+	- alloc.totalAmount > 0 (src/vesting/AirdropVesting.sol#282)
+FounderVesting.release() (src/vesting/FounderVesting.sol#39-49) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/FounderVesting.sol#41)
+	- amount == 0 (src/vesting/FounderVesting.sol#44)
+FounderVesting.computeReleasable() (src/vesting/FounderVesting.sol#53-67) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/FounderVesting.sol#54)
+	- block.timestamp >= vestingEnd (src/vesting/FounderVesting.sol#59)
+FounderVesting.vestedPercentage() (src/vesting/FounderVesting.sol#77-83) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/FounderVesting.sol#78)
+	- block.timestamp >= vestingEnd (src/vesting/FounderVesting.sol#79)
+LiquidityVesting.release() (src/vesting/LiquidityVesting.sol#56-65) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/LiquidityVesting.sol#57)
+	- amount == 0 (src/vesting/LiquidityVesting.sol#60)
+LiquidityVesting.computeReleasable() (src/vesting/LiquidityVesting.sol#69-83) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/LiquidityVesting.sol#70)
+	- block.timestamp >= vestingEnd (src/vesting/LiquidityVesting.sol#75)
+LiquidityVesting.vestedPercentage() (src/vesting/LiquidityVesting.sol#93-99) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < cliffEnd (src/vesting/LiquidityVesting.sol#94)
+	- block.timestamp >= vestingEnd (src/vesting/LiquidityVesting.sol#95)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#block-timestamp
+INFO:Detectors:
+Detector: costly-loop
+Treasury.removeSigner(address) (src/treasury/Treasury.sol#233-255) has costly operations inside a loop:
+	- signers.pop() (src/treasury/Treasury.sol#246)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#costly-operations-inside-a-loop
+INFO:Detectors:
+Detector: dead-code
+Governance._msgData() (src/governance/Governance.sol#1257-1264) is never used and should be removed
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#dead-code
+INFO:Detectors:
+Detector: low-level-calls
+Low level call in Governance.executeProposal(uint256) (src/governance/Governance.sol#835-873):
+	- (success,None) = p.target.call(p.callData) (src/governance/Governance.sol#869)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#low-level-calls
+INFO:Detectors:
+Detector: unindexed-event-address
