@@ -60,7 +60,7 @@ library Constants {
     uint256 constant SUPERMAJORITY_BPS = 6_667;     // ≈66.67% for upgrades
 
     // Timing (mainnet values)
-    uint256 constant REGISTRATION_COOLDOWN = 7 days;
+    uint256 constant REGISTRATION_COOLDOWN = 3 days;
     uint256 constant EXTENSION_PERIOD = 24 hours;
     uint256 constant MAX_EXTENSIONS = 2;
 
