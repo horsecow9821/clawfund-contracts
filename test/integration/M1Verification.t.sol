@@ -83,6 +83,25 @@ contract M1Verification is Test {
     // We use a minimal interface to call it on proxy addresses
 
     // ====================================================================
+    // Setup: Skip when no fork URL is available
+    // ====================================================================
+
+    function setUp() public {
+        string memory rpcUrl;
+        try vm.envString("BASE_SEPOLIA_RPC") returns (string memory url) {
+            rpcUrl = url;
+        } catch {
+            vm.skip(true);
+            return;
+        }
+        if (bytes(rpcUrl).length == 0) {
+            vm.skip(true);
+            return;
+        }
+        vm.createSelectFork(rpcUrl);
+    }
+
+    // ====================================================================
     // Test 01: Total Supply == 1B
     // ====================================================================
 

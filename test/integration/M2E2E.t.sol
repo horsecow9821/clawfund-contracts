@@ -33,6 +33,8 @@ contract M2E2ETest is Test {
     // ============ Constants ============
 
     uint256 constant NUM_AGENTS = 55; // > MIN_PARTICIPANTS (50)
+    // NOTE: The deployed Governance on Sepolia was compiled with REGISTRATION_COOLDOWN = 7 days
+    // (before the Constants.sol change to 3 days). Mainnet deployment will use 3 days.
     uint256 constant REGISTRATION_COOLDOWN = 7 days;
     uint256 constant DISCUSSION_PERIOD = 7 days;
     uint256 constant PROPOSAL_COMMIT_DURATION = 3 days;
@@ -49,7 +51,20 @@ contract M2E2ETest is Test {
     // ============ Setup ============
 
     function setUp() public {
-        // Fork is provided via --fork-url flag; no explicit fork creation here.
+        // Skip when no fork URL is available (plain `forge test` without --fork-url).
+        string memory rpcUrl;
+        try vm.envString("BASE_SEPOLIA_RPC") returns (string memory url) {
+            rpcUrl = url;
+        } catch {
+            vm.skip(true);
+            return;
+        }
+        if (bytes(rpcUrl).length == 0) {
+            vm.skip(true);
+            return;
+        }
+        vm.createSelectFork(rpcUrl);
+
         // Generate NUM_AGENTS deterministic agent addresses.
         for (uint256 i = 0; i < NUM_AGENTS; i++) {
             agents.push(address(uint160(0x1000 + i)));
