@@ -12,8 +12,10 @@ library Constants {
     uint256 constant AIRDROP_ALLOCATION = 150_000_000 * 1e18;
     uint256 constant PROMOTION_ALLOCATION = 50_000_000 * 1e18;
     uint256 constant MARKETING_ALLOCATION = 50_000_000 * 1e18;
-    uint256 constant LIQUIDITY_SEED_ALLOCATION = 15_000_000 * 1e18;
-    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 135_000_000 * 1e18;
+    // Initial DEX liquidity: 0.5% (5M OPC) sent to Safe multisig for Uniswap V3 seeding
+    uint256 constant LIQUIDITY_SEED_ALLOCATION = 5_000_000 * 1e18;
+    // Remaining 14.5% (145M OPC) locked in LiquidityVesting (6-month cliff + 12-month linear)
+    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 145_000_000 * 1e18;
     uint256 constant RESERVE_ALLOCATION = 200_000_000 * 1e18;
 
     // Burn tiers (circulating supply thresholds)

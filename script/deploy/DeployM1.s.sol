@@ -159,8 +159,8 @@ contract DeployM1 is Script {
     function _distribute(address deployer) internal {
         // 12. Distribute 1B OPC:
         //   FounderVesting:   100M
-        //   deployer (pools): 765M  (300+150+50+50+15+200)
-        //   LiquidityVesting: 135M
+        //   deployer (pools): 755M  (300+150+50+50+5+200)
+        //   LiquidityVesting: 145M
         //   Total:           1000M  ✓
         address[] memory recipients = new address[](3);
         uint256[] memory amounts = new uint256[](3);
@@ -178,8 +178,8 @@ contract DeployM1 is Script {
         opcToken.distributeTo(recipients, amounts);
         console.log("OPCToken: 1B OPC distributed");
         console.log("  FounderVesting:    100M");
-        console.log("  Deployer (pools):  765M");
-        console.log("  LiquidityVesting:  135M");
+        console.log("  Deployer (pools):  755M");
+        console.log("  LiquidityVesting:  145M");
     }
 
     // ============ Pool Registration ============
