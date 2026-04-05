@@ -59,8 +59,8 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
         uint256 burnAmount = (feeAmount * rate) / RATE_DENOMINATOR;
 
         if (burnAmount > 0) {
+            totalBurned += burnAmount; // effects before interactions
             token.burnFrom(from, burnAmount);
-            totalBurned += burnAmount;
         }
 
         remaining = feeAmount - burnAmount;
