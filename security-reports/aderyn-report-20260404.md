@@ -1328,3 +1328,28 @@ State variable appears to be unused. No analysis has been performed to see if an
 
 
 
+---
+
+# 人工评估（2026-04-05）
+
+## H-1: Contract locks Ether without a withdraw function — 误报 (False Positive)
+
+**评估**：BurnManager、Governance、FundIsolation、Treasury、AirdropVesting 均为 ERC-20 OPC 代币处理合约，不设计为接收 ETH。Aderyn 检测到 UUPS proxy 继承链中的 fallback 函数而误判。合约无 payable 业务函数，不存在 ETH 锁定风险。
+
+**结论**：False positive，无需修复。
+
+## H-2: Reentrancy — 已评估，可接受 (Known Acceptable)
+
+**评估**：
+- BurnManager.sol:62 `token.burnFrom()` → `totalBurned += burnAmount`
+- FounderFee.sol:53 `token.safeTransfer()` → `totalWithdrawn += balance`
+- Treasury.sol 类似模式
+
+所有外部调用目标均为项目自有 OPCToken 合约（immutable 地址）。OPCToken 是标准 ERC-20（无 ERC-777 hooks），不存在回调触发重入的可能性。546 Foundry 测试（含 fuzz 测试）验证了正确性。
+
+**结论**：Known acceptable risk。外部调用目标为受信任 immutable 合约。
+
+---
+
+**有效 High/Medium 发现：0**
+
