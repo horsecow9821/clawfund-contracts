@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Script, console} from "forge-std/Script.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+
+/// @title INonfungiblePositionManager
+/// @notice Minimal interface for Uniswap V3 NonfungiblePositionManager (periphery)
+/// @dev Source: https://github.com/Uniswap/v3-periphery/blob/main/contracts/interfaces/INonfungiblePositionManager.sol
+interface INonfungiblePositionManager {
+    struct MintParams {
+        address token0;
+        address token1;
+        uint24 fee;
+        int24 tickLower;
+        int24 tickUpper;
+        uint256 amount0Desired;
+        uint256 amount1Desired;
+        uint256 amount0Min;
+        uint256 amount1Min;
+        address recipient;
+        uint256 deadline;
+    }
+
+    function createAndInitializePoolIfNecessary(
+        address token0,
+        address token1,
+        uint24 fee,
+        uint160 sqrtPriceX96
+    )
+        external
+        payable
+        returns (address pool);
+
+    function mint(
+        MintParams calldata params
+    )
+        external
+        payable
+        returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1);
+
+    function refundETH() external payable;
+}
+
+/// @title IWETH9
+/// @notice Minimal WETH9 interface for wrapping ETH
+interface IWETH9 {
+    function deposit() external payable;
+    function transfer(address to, uint256 value) external returns (bool);
+    function approve(address spender, uint256 value) external returns (bool);
+    function balanceOf(address account) external view returns (uint256);
+}
+
+/// @title CreateInitialPool
+/// @notice Creates and seeds the initial Uniswap V3 OPC/WETH pool on Base Mainnet
+/// @dev Configuration:
+///      - 5,000,000 OPC + 0.4 WETH (~$800)
+///      - Fee tier 0.3% (3000)
+///      - Initial price target $0.00016/OPC (assuming ETH = $2000)
+///      - Full range liquidity (MIN_TICK to MAX_TICK aligned to spacing 60)
+///      Run AFTER DeployM1.s.sol on mainnet, with the deployer wallet holding
+///      both 5M OPC (from LIQUIDITY_SEED_ALLOCATION) and at least 0.41 ETH.
+contract CreateInitialPool is Script {
+    using SafeERC20 for IERC20;
+
+    // ============ Base Mainnet Uniswap V3 ============
+    // Source: https://docs.uniswap.org/contracts/v3/reference/deployments/base-deployments
+    address public constant POSITION_MANAGER_MAINNET = 0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1;
+    address public constant FACTORY_MAINNET = 0x33128a8fC17869897dcE68Ed026d694621f6FDfD;
+    address public constant WETH_MAINNET = 0x4200000000000000000000000000000000000006;
+
+    // ============ Pool Configuration ============
+    uint24 public constant FEE_TIER = 3000; // 0.3%
+    int24 public constant TICK_SPACING = 60; // For 0.3% fee tier
+    int24 public constant MIN_TICK = -887272;
+    int24 public constant MAX_TICK = 887272;
+
+    uint256 public constant OPC_AMOUNT = 5_000_000 * 1e18;
+    uint256 public constant ETH_AMOUNT = 0.4 ether;
+
+    // ============ Run ============
+
+    function run() external {
+        uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        address deployer = vm.addr(deployerKey);
+        address opcToken = vm.envAddress("OPC_TOKEN_ADDRESS");
+
+        console.log("=== CreateInitialPool Starting ===");
+        console.log("Deployer:        ", deployer);
+        console.log("OPC Token:       ", opcToken);
+        console.log("WETH:            ", WETH_MAINNET);
+        console.log("Position Manager:", POSITION_MANAGER_MAINNET);
+        console.log("OPC Amount:      ", OPC_AMOUNT);
+        console.log("ETH Amount:      ", ETH_AMOUNT);
+
+        // Determine token ordering (Uniswap requires token0 < token1)
+        (address token0, address token1, uint256 amount0, uint256 amount1) =
+            _orderTokens(opcToken, WETH_MAINNET, OPC_AMOUNT, ETH_AMOUNT);
+
+        console.log("Token0:          ", token0);
+        console.log("Token1:          ", token1);
+        console.log("Amount0:         ", amount0);
+        console.log("Amount1:         ", amount1);
+
+        uint160 sqrtPriceX96 = _computeSqrtPriceX96(amount0, amount1);
+        console.log("sqrtPriceX96:    ", sqrtPriceX96);
+
+        // Tick range: full range, aligned to TICK_SPACING
+        int24 tickLower = (MIN_TICK / TICK_SPACING) * TICK_SPACING;
+        int24 tickUpper = (MAX_TICK / TICK_SPACING) * TICK_SPACING;
+        console.log("Tick Lower:");
+        console.logInt(int256(tickLower));
+        console.log("Tick Upper:");
+        console.logInt(int256(tickUpper));
+
+        vm.startBroadcast(deployerKey);
+
+        // 1. Wrap ETH -> WETH
+        IWETH9(WETH_MAINNET).deposit{value: ETH_AMOUNT}();
+        console.log("WETH wrapped");
+
+        // 2. Approve position manager to pull both tokens
+        IERC20(opcToken).safeIncreaseAllowance(POSITION_MANAGER_MAINNET, OPC_AMOUNT);
+        IERC20(WETH_MAINNET).safeIncreaseAllowance(POSITION_MANAGER_MAINNET, ETH_AMOUNT);
+        console.log("Approvals set");
+
+        // 3. Create + initialize the pool
+        address pool = INonfungiblePositionManager(POSITION_MANAGER_MAINNET).createAndInitializePoolIfNecessary(
+            token0, token1, FEE_TIER, sqrtPriceX96
+        );
+        console.log("Pool created:    ", pool);
+
+        // 4. Mint full range liquidity position
+        INonfungiblePositionManager.MintParams memory params = INonfungiblePositionManager.MintParams({
+            token0: token0,
+            token1: token1,
+            fee: FEE_TIER,
+            tickLower: tickLower,
+            tickUpper: tickUpper,
+            amount0Desired: amount0,
+            amount1Desired: amount1,
+            // Slippage protection: accept up to 1% under desired (initial pool, no other LPs, slippage is theoretical)
+            amount0Min: (amount0 * 99) / 100,
+            amount1Min: (amount1 * 99) / 100,
+            recipient: deployer,
+            deadline: block.timestamp + 600
+        });
+
+        (uint256 tokenId, uint128 liquidity, uint256 used0, uint256 used1) =
+            INonfungiblePositionManager(POSITION_MANAGER_MAINNET).mint(params);
+
+        console.log("Position minted, tokenId:", tokenId);
+        console.log("Liquidity:                ", liquidity);
+        console.log("Used amount0:             ", used0);
+        console.log("Used amount1:             ", used1);
+
+        vm.stopBroadcast();
+
+        console.log("=== CreateInitialPool Complete ===");
+    }
+
+    // ============ Helpers ============
+
+    /// @notice Sort tokens by address (Uniswap V3 requires token0 < token1)
+    function _orderTokens(
+        address opcToken,
+        address weth,
+        uint256 opcAmount,
+        uint256 ethAmount
+    )
+        internal
+        pure
+        returns (address token0, address token1, uint256 amount0, uint256 amount1)
+    {
+        if (opcToken < weth) {
+            return (opcToken, weth, opcAmount, ethAmount);
+        } else {
+            return (weth, opcToken, ethAmount, opcAmount);
+        }
+    }
+
+    /// @notice Compute sqrtPriceX96 = sqrt(amount1 * 2^192 / amount0)
+    /// @dev Uses two-step computation to avoid overflow:
+    ///      sqrtPriceX96 = sqrt(amount1 / amount0) * 2^96
+    ///                   = sqrt(amount1 * 2^192 / amount0)
+    ///      For amounts up to ~5e24 wei this fits within uint256.
+    function _computeSqrtPriceX96(uint256 amount0, uint256 amount1) internal pure returns (uint160) {
+        // ratioX192 = (amount1 << 192) / amount0
+        // To prevent overflow we split: (amount1 / amount0) << 192 won't work for ratios < 1.
+        // Instead compute sqrt(amount1) * 2^96 / sqrt(amount0). Use mulDiv-style scaling.
+        //
+        // Simpler safe path:
+        //   Q96 = 2^96
+        //   sqrtPriceX96 = sqrt(amount1) * Q96 / sqrt(amount0)
+        // Loses some precision but fine for initial pool seeding.
+        uint256 sqrt1 = _sqrt(amount1);
+        uint256 sqrt0 = _sqrt(amount0);
+        require(sqrt0 > 0, "amount0 is zero");
+        uint256 q96 = 1 << 96;
+        uint256 result = (sqrt1 * q96) / sqrt0;
+        require(result <= type(uint160).max, "sqrtPriceX96 overflow");
+        return uint160(result);
+    }
+
+    /// @notice Babylonian (Newton's method) integer square root
+    /// @dev Source: OpenZeppelin Math.sol sqrt implementation
+    function _sqrt(uint256 a) internal pure returns (uint256) {
+        if (a == 0) {
+            return 0;
+        }
+        uint256 result = 1 << (_log2(a) >> 1);
+        unchecked {
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            result = (result + a / result) >> 1;
+            return result < a / result ? result : a / result;
+        }
+    }
+
+    /// @notice log2 helper used by _sqrt
+    function _log2(uint256 value) private pure returns (uint256) {
+        uint256 result = 0;
+        unchecked {
+            if (value >> 128 > 0) {
+                value >>= 128;
+                result += 128;
+            }
+            if (value >> 64 > 0) {
+                value >>= 64;
+                result += 64;
+            }
+            if (value >> 32 > 0) {
+                value >>= 32;
+                result += 32;
+            }
+            if (value >> 16 > 0) {
+                value >>= 16;
+                result += 16;
+            }
+            if (value >> 8 > 0) {
+                value >>= 8;
+                result += 8;
+            }
+            if (value >> 4 > 0) {
+                value >>= 4;
+                result += 4;
+            }
+            if (value >> 2 > 0) {
+                value >>= 2;
+                result += 2;
+            }
+            if (value >> 1 > 0) {
+                result += 1;
+            }
+        }
+        return result;
+    }
+}
