@@ -13,7 +13,7 @@ contract ManualPriceOracleTest is Test {
     address public priceSetter;
     address public alice;
 
-    uint256 constant INITIAL_PRICE = Constants.INITIAL_OPC_PRICE; // 1e14
+    uint256 constant INITIAL_PRICE = Constants.INITIAL_OPC_PRICE; // 1.6e14 ($0.00016)
     uint256 constant MAX_STALENESS = 86_400; // 24 hours
 
     function setUp() public {
@@ -81,15 +81,15 @@ contract ManualPriceOracleTest is Test {
         // $1 = 1e18 in 18 decimals
         uint256 usdAmount = 1e18; // $1
         uint256 opcAmount = oracle.usdToOpc(usdAmount);
-        // price is 1e14 ($0.0001), so $1 = 1e18 / 1e14 * 1e18 = 1e22 (10000 OPC)
-        assertEq(opcAmount, 10_000 * 1e18);
+        // price is 1.6e14 ($0.00016), so $1 = 1e18 * 1e18 / 1.6e14 = 6250e18 (6250 OPC)
+        assertEq(opcAmount, 6250 * 1e18);
     }
 
     function test_opcToUsd_correctConversion() public view {
         uint256 opcAmount = 10_000 * 1e18; // 10000 OPC
         uint256 usdAmount = oracle.opcToUsd(opcAmount);
-        // 10000 OPC * 1e14 / 1e18 = 1e18 ($1)
-        assertEq(usdAmount, 1e18);
+        // 10000 OPC * 1.6e14 / 1e18 = 1.6e18 ($1.60)
+        assertEq(usdAmount, 1.6e18);
     }
 
     function test_anchorResetsAfterPeriod() public {
@@ -215,14 +215,14 @@ contract ManualPriceOracleTest is Test {
     function test_usdToOpc_withSmallAmount() public view {
         // 1 wei USD
         uint256 opcAmount = oracle.usdToOpc(1);
-        // 1 * 1e18 / 1e14 = 1e4 = 10000 OPC wei
-        assertEq(opcAmount, 10_000);
+        // 1 * 1e18 / 1.6e14 = 6250 OPC wei
+        assertEq(opcAmount, 6250);
     }
 
     function test_opcToUsd_withSmallAmount() public view {
         // 1 wei OPC
         uint256 usdAmount = oracle.opcToUsd(1);
-        // 1 * 1e14 / 1e18 = 0 (rounds down)
+        // 1 * 1.6e14 / 1e18 = 0 (rounds down)
         assertEq(usdAmount, 0);
     }
 

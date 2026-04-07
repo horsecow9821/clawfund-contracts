@@ -50,7 +50,7 @@ library Constants {
     uint256 constant MAX_ANNUAL_RELEASE_RATE = 500; // 5% in basis points
 
     // Oracle
-    uint256 constant INITIAL_OPC_PRICE = 1e14; // $0.0001 in 18 decimals
+    uint256 constant INITIAL_OPC_PRICE = 1.6e14; // $0.00016 in 18 decimals (matches 5M OPC + $800 ETH initial Uniswap V3 pool)
     uint256 constant MAX_PRICE_DEVIATION = 5000; // 50%
     uint256 constant MAX_WEEKLY_DEVIATION = 20_000; // 200%
 

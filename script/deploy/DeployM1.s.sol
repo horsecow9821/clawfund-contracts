@@ -51,6 +51,7 @@ contract DeployM1 is Script {
         _configure(multisig);
         _distribute(deployer);
         _registerPools(deployer, multisig);
+        _removeDeployerFromTreasury(deployer);
         _transferOwnerships(multisig);
 
         vm.stopBroadcast();
@@ -220,6 +221,18 @@ contract DeployM1 is Script {
     function _registerPoolNoDeposit(string memory name, address manager) internal {
         bytes32 poolId = keccak256(abi.encodePacked(name));
         fundIsolation.registerPool(poolId, name, manager);
+    }
+
+    // ============ Treasury Signer Cleanup ============
+
+    /// @notice Remove deployer from Treasury signers immediately after pool registration.
+    /// @dev    Must run before _transferOwnerships() because removeSigner() is onlyOwner
+    ///         and ownership of Treasury is still held by the deployer at this point.
+    ///         Prevents the deployer EOA from remaining a permanent multisig signer
+    ///         after deployment, which would otherwise be a key-leak risk.
+    function _removeDeployerFromTreasury(address deployer) internal {
+        treasury.removeSigner(deployer);
+        console.log("Treasury: deployer removed from signers");
     }
 
     // ============ Ownership Transfers ============
