@@ -52,6 +52,29 @@ interface IWETH9 {
     function balanceOf(address account) external view returns (uint256);
 }
 
+/// @title IUniswapV3Factory
+/// @notice Minimal factory interface for pool lookup (red-team S5-F1 fix)
+interface IUniswapV3Factory {
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address);
+}
+
+/// @title IUniswapV3Pool
+/// @notice Minimal pool interface for slot0 readback (red-team S5-F1 fix)
+interface IUniswapV3Pool {
+    function slot0()
+        external
+        view
+        returns (
+            uint160 sqrtPriceX96,
+            int24 tick,
+            uint16 observationIndex,
+            uint16 observationCardinality,
+            uint16 observationCardinalityNext,
+            uint8 feeProtocol,
+            bool unlocked
+        );
+}
+
 /// @title CreateInitialPool
 /// @notice Creates and seeds the initial Uniswap V3 OPC/WETH pool on Base Mainnet
 /// @dev Configuration:
@@ -114,6 +137,10 @@ contract CreateInitialPool is Script {
         console.log("Tick Upper:");
         console.logInt(int256(tickUpper));
 
+        // Red-team S5-F1 fix: pre-broadcast front-run check (extracted to
+        // avoid stack-too-deep in this script's main run()).
+        _assertNoExistingPools(token0, token1);
+
         vm.startBroadcast(deployerKey);
 
         // 1. Wrap ETH -> WETH
@@ -131,6 +158,17 @@ contract CreateInitialPool is Script {
         );
         console.log("Pool created:    ", pool);
 
+        // --- Red-team S5-F1 fix: slot0 readback assertion ---
+        // Defense in depth: even if a racing attacker slips between the
+        // pre-flight check above and this line, the mint-time price MUST
+        // match our intended initialization. Any deviation indicates a
+        // concurrent front-run and is treated as a fatal error.
+        (uint160 actualSqrtPriceX96, , , , , , ) = IUniswapV3Pool(pool).slot0();
+        require(
+            actualSqrtPriceX96 == sqrtPriceX96,
+            "CreateInitialPool: pool hijacked - sqrtPriceX96 mismatch"
+        );
+
         // 4. Mint full range liquidity position
         INonfungiblePositionManager.MintParams memory params = INonfungiblePositionManager.MintParams({
             token0: token0,
@@ -140,9 +178,11 @@ contract CreateInitialPool is Script {
             tickUpper: tickUpper,
             amount0Desired: amount0,
             amount1Desired: amount1,
-            // Slippage protection: accept up to 1% under desired (initial pool, no other LPs, slippage is theoretical)
-            amount0Min: (amount0 * 99) / 100,
-            amount1Min: (amount1 * 99) / 100,
+            // Red-team S5-F1 fix: slippage tightened from 1% -> 0% (equal to desired).
+            // A fresh pool with no other LPs has no legitimate source of slippage;
+            // any deviation is evidence of a front-run / hijacked initialization.
+            amount0Min: amount0,
+            amount1Min: amount1,
             recipient: deployer,
             deadline: block.timestamp + 600
         });
@@ -161,6 +201,25 @@ contract CreateInitialPool is Script {
     }
 
     // ============ Helpers ============
+
+    /// @notice Revert if any of the 3 standard fee-tier pools already exist for
+    ///         (token0, token1). Red-team S5-F1 fix: blocks operators from
+    ///         minting liquidity against a pool that a front-runner
+    ///         pre-initialized at a hostile sqrtPriceX96.
+    function _assertNoExistingPools(address token0, address token1) internal view {
+        require(
+            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 3000) == address(0),
+            "CreateInitialPool: 0.3% pool already exists (possible front-run)"
+        );
+        require(
+            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 500) == address(0),
+            "CreateInitialPool: 0.05% pool already exists (possible front-run)"
+        );
+        require(
+            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 10000) == address(0),
+            "CreateInitialPool: 1% pool already exists (possible front-run)"
+        );
+    }
 
     /// @notice Sort tokens by address (Uniswap V3 requires token0 < token1)
     function _orderTokens(
