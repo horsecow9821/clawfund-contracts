@@ -11,8 +11,8 @@ contract MockGovernance {
         FundIsolation(fundIsolation).markCommunityVotePassed(proposalId);
     }
 
-    function recordVote(address airdropVesting, address voter) external {
-        AirdropVesting(airdropVesting).recordVote(voter);
+    function recordVote(address airdropVesting, address voter, bytes32 proposalId) external {
+        AirdropVesting(airdropVesting).recordVote(voter, proposalId);
     }
 
     function recordActivity(address airdropVesting, address user) external {

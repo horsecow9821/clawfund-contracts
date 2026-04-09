@@ -73,13 +73,45 @@ contract AirdropVestingTest is Test {
     }
 
     // ================================================================
+    // Test helpers — red-team H3 / H4 merkle + per-round recordVote.
+    // Tests bypass the `setAirdropMerkleRoot` one-time restriction via
+    // `vm.store` to keep individual tests small and focused; production
+    // deploy still uses the one-time setter.
+    // ================================================================
+
+    /// @dev Slot index of `airdropMerkleRoot` in AirdropVesting storage.
+    uint256 internal constant AIRDROP_MERKLE_ROOT_SLOT = 18;
+
+    /// @dev Install a single-leaf merkle tree where the leaf is
+    ///      keccak256(bytes.concat(keccak256(abi.encode(user, tier)))). For a
+    ///      1-leaf tree, root == leaf and a valid proof is an empty array.
+    function _installSingleLeafRoot(address user, uint8 tier) internal {
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(user, tier))));
+        vm.store(address(airdropVesting), bytes32(AIRDROP_MERKLE_ROOT_SLOT), leaf);
+    }
+
+    /// @dev Claim as `user` for `tier` with a freshly installed single-leaf root.
+    ///      Overwrites any previously installed root — intended only for tests
+    ///      that claim a single user at a time.
+    function _claimAs(address user, uint8 tier) internal {
+        _installSingleLeafRoot(user, tier);
+        bytes32[] memory proof = new bytes32[](0);
+        vm.prank(user);
+        airdropVesting.claimAirdrop(tier, proof);
+    }
+
+    /// @dev Empty proof array helper for revert tests.
+    function _emptyProof() internal pure returns (bytes32[] memory) {
+        return new bytes32[](0);
+    }
+
+    // ================================================================
     // Test 1: claimAirdrop tier0 transfers 50k to user
     // ================================================================
     function test_claimAirdrop_tier0_transfers50kToUser() public {
         uint256 balBefore = token.balanceOf(alice);
 
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 balAfter = token.balanceOf(alice);
         assertEq(balAfter - balBefore, Constants.AIRDROP_TIER_0_AMOUNT);
@@ -92,27 +124,26 @@ contract AirdropVestingTest is Test {
         // Fill tier 0 (100 recipients)
         for (uint256 i = 0; i < Constants.AIRDROP_TIER_0_CAPACITY; i++) {
             address user = makeAddr(string(abi.encodePacked("tier0user", i)));
-            vm.prank(user);
-            airdropVesting.claimAirdrop(0);
+            _claimAs(user, 0);
         }
 
         // Next claim should revert
         address overflow = makeAddr("overflow");
+        _installSingleLeafRoot(overflow, 0);
         vm.prank(overflow);
         vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.TierSoldOut.selector, uint8(0)));
-        airdropVesting.claimAirdrop(0);
+        airdropVesting.claimAirdrop(0, _emptyProof());
     }
 
     // ================================================================
     // Test 3: claimAirdrop reverts if already claimed
     // ================================================================
     function test_claimAirdrop_revertsIfAlreadyClaimed() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.AlreadyAllocated.selector, alice));
-        airdropVesting.claimAirdrop(0);
+        airdropVesting.claimAirdrop(0, _emptyProof());
     }
 
     // ================================================================
@@ -121,15 +152,125 @@ contract AirdropVestingTest is Test {
     function test_claimAirdrop_revertsInvalidTier() public {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.InvalidTier.selector, uint8(3)));
-        airdropVesting.claimAirdrop(3);
+        airdropVesting.claimAirdrop(3, _emptyProof());
+    }
+
+    // ================================================================
+    // Red-team H3 / S2-F1 regression: merkle whitelist enforced
+    // ================================================================
+
+    /// @notice Fresh EOA cannot claim before setAirdropMerkleRoot is called.
+    function test_H3_claimAirdrop_revertsBeforeMerkleRootSet() public {
+        // Fresh deploy reaches setUp() but no merkle root is set. Direct claim
+        // from a random EOA must revert with MerkleRootNotSet — this blocks
+        // the 13.6M OPC drain attack described in S2-F1.
+        address attacker = makeAddr("attacker");
+        vm.prank(attacker);
+        vm.expectRevert(IAirdropVesting.MerkleRootNotSet.selector);
+        airdropVesting.claimAirdrop(0, _emptyProof());
+    }
+
+    /// @notice Even with a valid root, an address not in the tree cannot claim.
+    function test_H3_claimAirdrop_revertsInvalidProof() public {
+        // Owner sets a root that whitelists alice for tier 0.
+        bytes32 aliceLeaf = keccak256(bytes.concat(keccak256(abi.encode(alice, uint8(0)))));
+        airdropVesting.setAirdropMerkleRoot(aliceLeaf);
+
+        // bob tries to claim with an empty proof (which would only work for
+        // the alice/tier0 leaf). Must revert with InvalidMerkleProof.
+        vm.prank(bob);
+        vm.expectRevert(IAirdropVesting.InvalidMerkleProof.selector);
+        airdropVesting.claimAirdrop(0, _emptyProof());
+
+        // Alice can still claim legitimately.
+        vm.prank(alice);
+        airdropVesting.claimAirdrop(0, _emptyProof());
+        assertEq(token.balanceOf(alice), Constants.AIRDROP_TIER_0_AMOUNT);
+    }
+
+    /// @notice The one-time setter cannot be called twice.
+    function test_H3_setAirdropMerkleRoot_onlyOnce() public {
+        bytes32 root1 = keccak256("root1");
+        bytes32 root2 = keccak256("root2");
+        airdropVesting.setAirdropMerkleRoot(root1);
+        vm.expectRevert(IAirdropVesting.MerkleRootAlreadySet.selector);
+        airdropVesting.setAirdropMerkleRoot(root2);
+    }
+
+    /// @notice setAirdropMerkleRoot rejects bytes32(0) — zero would
+    ///         silently "unset" the gate and re-open the drain.
+    function test_H3_setAirdropMerkleRoot_rejectsZero() public {
+        vm.expectRevert(IAirdropVesting.MerkleRootNotSet.selector);
+        airdropVesting.setAirdropMerkleRoot(bytes32(0));
+    }
+
+    /// @notice setAirdropMerkleRoot is owner-only.
+    function test_H3_setAirdropMerkleRoot_onlyOwner() public {
+        vm.prank(alice);
+        vm.expectRevert();
+        airdropVesting.setAirdropMerkleRoot(keccak256("x"));
+    }
+
+    /// @notice hasClaimed is per-address and blocks second claims even if the
+    ///         first claim was for a different tier in a different merkle
+    ///         installation (tests the belt-and-suspenders guard).
+    function test_H3_claimAirdrop_hasClaimedBlocksSecondClaim() public {
+        _claimAs(alice, 0);
+        assertTrue(airdropVesting.hasClaimed(alice));
+
+        // Install a different single-leaf tree that would be a "valid" claim
+        // for alice/tier1. hasClaimed should block even with a valid proof.
+        _installSingleLeafRoot(alice, 1);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.AlreadyAllocated.selector, alice));
+        airdropVesting.claimAirdrop(1, _emptyProof());
+    }
+
+    // ================================================================
+    // Red-team H4 / S2-F8 regression: voteOracle per-proposal dedup
+    // ================================================================
+
+    /// @notice voteOracle cannot bump the same voter's count 3 times in a
+    ///         single proposal to instantly unlock the 30% voting tranche.
+    function test_H4_recordVote_rejectsSameProposalRepeat() public {
+        _claimAs(alice, 0);
+
+        bytes32 roundId = keccak256("round-1");
+
+        vm.prank(voteOracle);
+        airdropVesting.recordVote(alice, roundId);
+
+        // Same roundId, same voter — must revert.
+        vm.prank(voteOracle);
+        vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.VoteAlreadyRecorded.selector, alice, roundId));
+        airdropVesting.recordVote(alice, roundId);
+
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
+        assertEq(alloc.voteCount, 1);
+    }
+
+    /// @notice Three distinct proposals can still unlock the voting tranche.
+    function test_H4_recordVote_threeDistinctProposalsUnlock30Percent() public {
+        _claimAs(alice, 0);
+
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(voteOracle);
+            airdropVesting.recordVote(alice, bytes32(uint256(i + 1)));
+        }
+
+        IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
+        assertEq(alloc.voteCount, 3);
+        uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
+        uint256 expectedReleased = total * (Constants.AIRDROP_INSTANT_RELEASE + Constants.AIRDROP_VOTING_RELEASE)
+            / Constants.BASIS_POINTS;
+        assertEq(alloc.released, expectedReleased);
     }
 
     // ================================================================
     // Test 5: checkTransfer allows 20% immediately
     // ================================================================
     function test_checkTransfer_allows20PercentImmediately() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -148,8 +289,7 @@ contract AirdropVestingTest is Test {
     // Test 6: checkTransfer blocks 80% initially
     // ================================================================
     function test_checkTransfer_blocks80PercentInitially() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -169,8 +309,7 @@ contract AirdropVestingTest is Test {
     // Test 7: recordVote unlocks 30% after three votes
     // ================================================================
     function test_recordVote_unlocks30PercentAfterThreeVotes() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -178,9 +317,9 @@ contract AirdropVestingTest is Test {
 
         // Record 3 votes
         vm.startPrank(voteOracle);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
         vm.stopPrank();
 
         // Should now be able to transfer instant + voting = 50%
@@ -197,8 +336,7 @@ contract AirdropVestingTest is Test {
     // Test 8: recordActivity unlocks 50% after 30 days
     // ================================================================
     function test_recordActivity_unlocks50PercentAfter30Days() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -221,16 +359,15 @@ contract AirdropVestingTest is Test {
     // Test 9: checkTransfer allows 100% when fully vested
     // ================================================================
     function test_checkTransfer_allows100PercentWhenFullyVested() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
 
         // Record 3 votes
         vm.startPrank(voteOracle);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
         vm.stopPrank();
 
         // Record 30 days of activity
@@ -254,8 +391,7 @@ contract AirdropVestingTest is Test {
     // Test 10: freezeAccount blocks transfer
     // ================================================================
     function test_freezeAccount_blocksTransfer() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Freeze account
         vm.prank(freezeManager);
@@ -274,8 +410,7 @@ contract AirdropVestingTest is Test {
     // Test 11: unfreezeAccount restores access
     // ================================================================
     function test_unfreezeAccount_restoresAccess() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -296,20 +431,18 @@ contract AirdropVestingTest is Test {
     // Test 12: recordVote reverts if not oracle
     // ================================================================
     function test_recordVote_revertsIfNotOracle() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(alice);
         vm.expectRevert(IAirdropVesting.NotAuthorizedOracle.selector);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
     }
 
     // ================================================================
     // Test 13: recordActivity reverts if not oracle
     // ================================================================
     function test_recordActivity_revertsIfNotOracle() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(alice);
         vm.expectRevert(IAirdropVesting.NotAuthorizedOracle.selector);
@@ -323,10 +456,11 @@ contract AirdropVestingTest is Test {
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
 
+        _installSingleLeafRoot(alice, 0);
         vm.prank(alice);
         vm.expectEmit(true, false, false, true);
         emit IAirdropVesting.AirdropAllocated(alice, total, instant);
-        airdropVesting.claimAirdrop(0);
+        airdropVesting.claimAirdrop(0, _emptyProof());
     }
 
     // ================================================================
@@ -342,8 +476,7 @@ contract AirdropVestingTest is Test {
     // Test 16: withdraw updates claimed amount
     // ================================================================
     function test_withdraw_updatesClaimedAmount() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -374,8 +507,7 @@ contract AirdropVestingTest is Test {
     // Test 18: recordActivity no duplicate same day
     // ================================================================
     function test_recordActivity_noDuplicateSameDay() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Record activity twice on the same day
         vm.prank(voteOracle);
@@ -394,15 +526,13 @@ contract AirdropVestingTest is Test {
     // ================================================================
 
     function test_claimAirdrop_tier1_transfers20kToUser() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(1);
+        _claimAs(alice, 1);
 
         assertEq(token.balanceOf(alice), Constants.AIRDROP_TIER_1_AMOUNT);
     }
 
     function test_claimAirdrop_tier2_transfers5kToUser() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(2);
+        _claimAs(alice, 2);
 
         assertEq(token.balanceOf(alice), Constants.AIRDROP_TIER_2_AMOUNT);
     }
@@ -444,8 +574,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_freezeAccount_revertsIfNotFreezeManager() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(alice);
         vm.expectRevert(IAirdropVesting.NotAuthorizedFreezeManager.selector);
@@ -453,8 +582,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_unfreezeAccount_revertsIfNotFreezeManager() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(alice);
         vm.expectRevert(IAirdropVesting.NotAuthorizedFreezeManager.selector);
@@ -462,13 +590,11 @@ contract AirdropVestingTest is Test {
     }
 
     function test_totalAllocated_tracksCorrectly() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         assertEq(airdropVesting.totalAllocated(), Constants.AIRDROP_TIER_0_AMOUNT);
 
-        vm.prank(bob);
-        airdropVesting.claimAirdrop(1);
+        _claimAs(bob, 1);
 
         assertEq(airdropVesting.totalAllocated(), Constants.AIRDROP_TIER_0_AMOUNT + Constants.AIRDROP_TIER_1_AMOUNT);
     }
@@ -476,20 +602,17 @@ contract AirdropVestingTest is Test {
     function test_totalRegistered_tracksCorrectly() public {
         assertEq(airdropVesting.totalRegistered(), 0);
 
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         assertEq(airdropVesting.totalRegistered(), 1);
 
-        vm.prank(bob);
-        airdropVesting.claimAirdrop(1);
+        _claimAs(bob, 1);
 
         assertEq(airdropVesting.totalRegistered(), 2);
     }
 
     function test_claimableAmount_returnsCorrectValue() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -504,8 +627,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_isTransferable_matchesCheckTransfer() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -539,28 +661,26 @@ contract AirdropVestingTest is Test {
     }
 
     function test_recordVote_emitsVotingMilestoneReached() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 voting = total * Constants.AIRDROP_VOTING_RELEASE / Constants.BASIS_POINTS;
 
         // Record 2 votes, no milestone event yet
         vm.prank(voteOracle);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
         vm.prank(voteOracle);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
 
         // Third vote should emit VotingMilestoneReached
         vm.prank(voteOracle);
         vm.expectEmit(true, false, false, true);
         emit IAirdropVesting.VotingMilestoneReached(alice, 3, voting);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
     }
 
     function test_recordActivity_emitsActiveMilestoneReached() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 active = total * Constants.AIRDROP_ACTIVE_RELEASE / Constants.BASIS_POINTS;
@@ -601,8 +721,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_freezeAccount_emitsEvent() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
 
@@ -613,8 +732,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_withdraw_emitsTokensClaimed() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -626,8 +744,7 @@ contract AirdropVestingTest is Test {
     }
 
     function test_phase_updatesCorrectly() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Initially at Instant phase
         IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
@@ -635,9 +752,9 @@ contract AirdropVestingTest is Test {
 
         // After 3 votes -> VotingGate
         vm.startPrank(voteOracle);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
         vm.stopPrank();
 
         alloc = airdropVesting.getAllocation(alice);
@@ -660,7 +777,7 @@ contract AirdropVestingTest is Test {
     function test_recordVote_revertsIfNotAllocated() public {
         vm.prank(voteOracle);
         vm.expectRevert(abi.encodeWithSelector(IAirdropVesting.NotAllocated.selector, bob));
-        airdropVesting.recordVote(bob);
+        airdropVesting.recordVote(bob, bytes32(uint256(1)));
     }
 
     // ================================================================
@@ -703,8 +820,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: Phase Instant → ActiveGate (activity only, no votes)
     // ================================================================
     function test_phase_activeGateWithoutVotes() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Record 30 active days WITHOUT any votes
         for (uint256 i = 0; i < Constants.AIRDROP_REQUIRED_ACTIVE_DAYS; i++) {
@@ -731,17 +847,16 @@ contract AirdropVestingTest is Test {
     // Coverage gap: recordVote beyond REQUIRED_VOTES (4th vote)
     // ================================================================
     function test_recordVote_beyondRequiredVotes_noMilestoneEvent() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Record 3 votes (reach milestone)
         vm.startPrank(voteOracle);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
 
         // 4th vote: should not revert, voteCount increments but no milestone
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(4)));
         vm.stopPrank();
 
         IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(alice);
@@ -752,8 +867,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: recordActivity beyond REQUIRED_ACTIVE_DAYS
     // ================================================================
     function test_recordActivity_beyondRequiredDays_noMilestoneEvent() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Record 30 days (reach milestone)
         for (uint256 i = 0; i < Constants.AIRDROP_REQUIRED_ACTIVE_DAYS; i++) {
@@ -774,8 +888,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: isTransferable when frozen
     // ================================================================
     function test_isTransferable_returnsFalse_whenFrozen() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         vm.prank(freezeManager);
         airdropVesting.freezeAccount(alice, "sybil");
@@ -787,8 +900,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: isTransferable when balance < unreleased
     // ================================================================
     function test_isTransferable_returnsFalse_whenBalanceBelowUnreleased() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -806,8 +918,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: checkTransfer when balance < unreleased
     // ================================================================
     function test_checkTransfer_returnsFalse_whenBalanceBelowUnreleased() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -854,8 +965,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: withdraw after votes unlock more
     // ================================================================
     function test_withdraw_afterVotesUnlockMore() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
@@ -868,9 +978,9 @@ contract AirdropVestingTest is Test {
 
         // Record 3 votes
         vm.startPrank(voteOracle);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
-        airdropVesting.recordVote(alice);
+        airdropVesting.recordVote(alice, bytes32(uint256(1)));
+        airdropVesting.recordVote(alice, bytes32(uint256(2)));
+        airdropVesting.recordVote(alice, bytes32(uint256(3)));
         vm.stopPrank();
 
         // Second withdraw: voting amount
@@ -914,8 +1024,7 @@ contract AirdropVestingTest is Test {
     // Coverage gap: isTransferable when balance strictly < unreleased
     // ================================================================
     function test_isTransferable_returnsFalse_whenBalanceStrictlyBelowUnreleased() public {
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         uint256 total = Constants.AIRDROP_TIER_0_AMOUNT;
         uint256 instant = total * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;

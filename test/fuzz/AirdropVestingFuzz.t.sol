@@ -56,14 +56,36 @@ contract AirdropVestingFuzzTest is Test {
         fundIsolation.deposit(AIRDROP_POOL_ID, Constants.AIRDROP_ALLOCATION);
     }
 
+    // ================================================================
+    // Merkle helpers — install a single-leaf root via vm.store so fuzz
+    // tests can claim without needing to build a real merkle tree.
+    // Storage slot 18 = airdropMerkleRoot (verified via forge inspect).
+    // ================================================================
+    uint256 internal constant AIRDROP_MERKLE_ROOT_SLOT = 18;
+
+    function _installSingleLeafRoot(address user, uint8 tier) internal {
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(user, tier))));
+        vm.store(address(airdropVesting), bytes32(AIRDROP_MERKLE_ROOT_SLOT), leaf);
+    }
+
+    function _claimAs(address user, uint8 tier) internal {
+        _installSingleLeafRoot(user, tier);
+        bytes32[] memory proof = new bytes32[](0);
+        vm.prank(user);
+        airdropVesting.claimAirdrop(tier, proof);
+    }
+
+    function _emptyProof() internal pure returns (bytes32[] memory) {
+        return new bytes32[](0);
+    }
+
     /// @notice Claiming any valid tier allocates correct amount and never exceeds tier capacity
     function testFuzz_claimAirdrop_correctAllocation(uint8 tier) public {
         tier = uint8(bound(tier, 0, 2));
 
         address user = makeAddr(string(abi.encodePacked("user_", tier)));
 
-        vm.prank(user);
-        airdropVesting.claimAirdrop(tier);
+        _claimAs(user, tier);
 
         IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(user);
 
@@ -93,13 +115,12 @@ contract AirdropVestingFuzzTest is Test {
         activeDays = bound(activeDays, 0, 60);
 
         address user = makeAddr("releaseUser");
-        vm.prank(user);
-        airdropVesting.claimAirdrop(tier);
+        _claimAs(user, tier);
 
         // Record votes
         for (uint256 i; i < voteCount; i++) {
             vm.prank(voteOracle);
-            airdropVesting.recordVote(user);
+            airdropVesting.recordVote(user, bytes32(uint256(i + 1)));
         }
 
         // Record activity days (each on a different UTC day)
@@ -128,8 +149,7 @@ contract AirdropVestingFuzzTest is Test {
         tier = uint8(bound(tier, 0, 2));
 
         address user = makeAddr("sumUser");
-        vm.prank(user);
-        airdropVesting.claimAirdrop(tier);
+        _claimAs(user, tier);
 
         IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(user);
         assertEq(alloc.instantAmount + alloc.votingAmount + alloc.activeAmount, alloc.totalAmount);

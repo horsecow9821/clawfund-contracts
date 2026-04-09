@@ -17,6 +17,8 @@ interface IAirdropVesting {
     // UUPS upgrade timelock (red-team C2/C5)
     event UpgradeScheduled(address indexed newImpl, uint256 readyAt);
     event UpgradeCancelled(address indexed oldPendingImpl);
+    // Red-team H3 / S2-F1: merkle airdrop whitelist
+    event AirdropMerkleRootSet(bytes32 indexed merkleRoot);
 
     // ============ Errors ============
     error AlreadyAllocated(address recipient);
@@ -33,6 +35,12 @@ interface IAirdropVesting {
     error UpgradeNotScheduled();
     error UpgradeImplementationMismatch(address expected, address got);
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
+    // Red-team H3 / S2-F1: merkle airdrop whitelist
+    error MerkleRootAlreadySet();
+    error MerkleRootNotSet();
+    error InvalidMerkleProof();
+    // Red-team H4 / S2-F8: voteOracle per-proposal dedup
+    error VoteAlreadyRecorded(address voter, bytes32 proposalId);
 
     // ============ Enums ============
     enum ReleasePhase {
@@ -84,11 +92,16 @@ interface IAirdropVesting {
     function isTransferable(address account, uint256 amount) external view returns (bool);
 
     // ============ User Functions ============
-    function claimAirdrop(uint8 tier) external;
+    /// @dev Red-team H3 / S2-F1 fix: claims now require a merkle proof against
+    ///      the owner-set merkle root. Each address may only claim once.
+    function claimAirdrop(uint8 tier, bytes32[] calldata merkleProof) external;
     function withdraw() external returns (uint256 amount);
 
     // ============ Oracle Functions ============
-    function recordVote(address voter) external;
+    /// @dev Red-team H4 / S2-F8 fix: voter credit is tracked per-proposalId
+    ///      to prevent a malicious oracle from bumping the same voter's count
+    ///      without a real governance proposal.
+    function recordVote(address voter, bytes32 proposalId) external;
     function recordActivity(address user) external;
 
     // ============ Management Functions ============

@@ -5,6 +5,7 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 import {IAirdropVesting} from "../interfaces/IAirdropVesting.sol";
 import {IFundIsolation} from "../interfaces/IFundIsolation.sol";
 import {Constants} from "../libraries/Constants.sol";
@@ -46,9 +47,23 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     /// @notice Earliest block.timestamp at which the pending upgrade may execute.
     uint256 public pendingUpgradeReadyAt;
 
+    // --- Merkle airdrop whitelist (red-team H3 / S2-F1 fix) ---
+    /// @notice Merkle root of eligible airdrop recipients, set once by owner after
+    ///         deployment. Each leaf is keccak256(abi.encodePacked(account, tier)).
+    ///         Prevents permissionless claim drain (previously 13.6M OPC per tier).
+    bytes32 public airdropMerkleRoot;
+    /// @notice Per-address claim guard. An address may only claim once regardless of tier.
+    mapping(address => bool) public hasClaimed;
+
+    // --- Per-proposal vote dedup (red-team H4 / S2-F8 fix) ---
+    /// @notice _voteRecorded[voter][proposalId] prevents voteOracle from bumping
+    ///         the same voter's count multiple times for the same governance round.
+    mapping(address => mapping(bytes32 => bool)) private _voteRecorded;
+
     // ============ Upgrade gap ============
-    // Reduced [50]->[48] for pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
-    uint256[48] private _gap;
+    // [50]->[48] pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
+    // [48]->[45] airdropMerkleRoot + hasClaimed mapping head + _voteRecorded mapping head (H3/H4).
+    uint256[45] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -89,10 +104,24 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     // ============ User Functions ============
 
     /// @notice Claim airdrop for a specific tier. Transfers tier amount to caller's wallet.
+    /// @dev Red-team H3 / S2-F1 fix: caller must provide a merkle proof against
+    ///      the owner-set airdropMerkleRoot. Each leaf is
+    ///      keccak256(abi.encodePacked(account, tier)). Without this gate, any
+    ///      fresh EOA could drain a full tier (13.6M OPC).
     /// @param tier The airdrop tier (0, 1, or 2)
-    function claimAirdrop(uint8 tier) external {
+    /// @param merkleProof Merkle proof for (msg.sender, tier) against airdropMerkleRoot
+    function claimAirdrop(uint8 tier, bytes32[] calldata merkleProof) external {
         if (tier > 2) revert InvalidTier(tier);
+        if (airdropMerkleRoot == bytes32(0)) revert MerkleRootNotSet();
+        if (hasClaimed[msg.sender]) revert AlreadyAllocated(msg.sender);
         if (_allocations[msg.sender].totalAmount > 0) revert AlreadyAllocated(msg.sender);
+
+        // Verify merkle proof. Leaf is double-hashed per OZ standard
+        // (prevents second-preimage via leaf/node collision).
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(msg.sender, tier))));
+        if (!MerkleProof.verify(merkleProof, airdropMerkleRoot, leaf)) revert InvalidMerkleProof();
+
+        hasClaimed[msg.sender] = true;
 
         TierInfo storage tierInfo = _tiers[tier];
         if (tierInfo.claimedCount >= tierInfo.maxRecipients) revert TierSoldOut(tier);
@@ -148,13 +177,21 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     // ============ Oracle Functions ============
 
     /// @notice Record a governance vote for an airdrop recipient. Only callable by voteOracle.
+    /// @dev Red-team H4 / S2-F8 fix: requires a proposalId (or roundId) and
+    ///      deduplicates (voter, proposalId) to prevent a malicious oracle
+    ///      from bumping the same voter's count three times in a single block
+    ///      to instantly unlock the voting-gated tranche (30%).
     /// @param voter The voter address
-    function recordVote(address voter) external {
+    /// @param proposalId The governance proposal / round id this vote belongs to
+    function recordVote(address voter, bytes32 proposalId) external {
         if (msg.sender != voteOracle) revert NotAuthorizedOracle();
+
+        if (_voteRecorded[voter][proposalId]) revert VoteAlreadyRecorded(voter, proposalId);
 
         AirdropAllocation storage alloc = _allocations[voter];
         if (alloc.totalAmount == 0) revert NotAllocated(voter);
 
+        _voteRecorded[voter][proposalId] = true;
         alloc.voteCount += 1;
 
         emit VoteRecorded(voter, alloc.voteCount);
@@ -221,6 +258,21 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         if (alloc.totalAmount == 0) revert NotAllocated(account);
 
         alloc.frozen = false;
+    }
+
+    /// @notice Set the airdrop merkle root. Owner only, ONE-TIME operation.
+    /// @dev Red-team H3 / S2-F1 fix: merkle root is set once after deployment
+    ///      (and generally after the off-chain eligibility script runs). A
+    ///      bytes32(0) root blocks all claims, which is the intended initial
+    ///      state immediately post-deploy. Once set, it cannot be changed —
+    ///      any change would require a governance-authorized upgrade that
+    ///      replaces the storage layout.
+    /// @param root The merkle root over leaves keccak256(keccak256(abi.encode(account, tier)))
+    function setAirdropMerkleRoot(bytes32 root) external onlyOwner {
+        if (airdropMerkleRoot != bytes32(0)) revert MerkleRootAlreadySet();
+        if (root == bytes32(0)) revert MerkleRootNotSet();
+        airdropMerkleRoot = root;
+        emit AirdropMerkleRootSet(root);
     }
 
     /// @notice Update the vote oracle address. Owner only.

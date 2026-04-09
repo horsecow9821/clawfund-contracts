@@ -169,6 +169,25 @@ contract M1Integration is Test {
         fundIsolation.deposit(poolId, amount);
     }
 
+    // --- Merkle helpers for AirdropVesting claim API ---
+    uint256 internal constant AIRDROP_MERKLE_ROOT_SLOT = 18;
+
+    function _installSingleLeafRoot(address user, uint8 tier) internal {
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(user, tier))));
+        vm.store(address(airdropVesting), bytes32(AIRDROP_MERKLE_ROOT_SLOT), leaf);
+    }
+
+    function _emptyProof() internal pure returns (bytes32[] memory) {
+        return new bytes32[](0);
+    }
+
+    function _claimAs(address user, uint8 tier) internal {
+        _installSingleLeafRoot(user, tier);
+        bytes32[] memory proof = new bytes32[](0);
+        vm.prank(user);
+        airdropVesting.claimAirdrop(tier, proof);
+    }
+
     // ====================================================================
     // Test 1: Full Deployment Flow
     // ====================================================================
@@ -304,8 +323,7 @@ contract M1Integration is Test {
         uint256 activeAmount = tierAmount - instantAmount - votingAmount; // 50% = 25k
 
         // Step 1: Alice claims Tier 0 airdrop
-        vm.prank(alice);
-        airdropVesting.claimAirdrop(0);
+        _claimAs(alice, 0);
 
         // Verify alice received full 50k tokens in wallet
         assertEq(opcToken.balanceOf(alice), tierAmount, "Alice should have 50k OPC after claim");
@@ -328,7 +346,7 @@ contract M1Integration is Test {
         // Step 4: VoteOracle records 3 votes -> +30% (15k) released
         for (uint256 i; i < Constants.AIRDROP_REQUIRED_VOTES; ++i) {
             vm.prank(voteOracle);
-            airdropVesting.recordVote(alice);
+            airdropVesting.recordVote(alice, bytes32(uint256(i + 1)));
         }
 
         // Now alice has instant (10k) + voting (15k) = 25k released of 50k total

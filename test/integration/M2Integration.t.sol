@@ -213,6 +213,25 @@ contract M2Integration is Test {
         fundIsolation.deposit(poolId, amount);
     }
 
+    // --- Merkle helpers for AirdropVesting claim API ---
+    uint256 internal constant AIRDROP_MERKLE_ROOT_SLOT = 18;
+
+    function _installSingleLeafRoot(address user, uint8 tier) internal {
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(user, tier))));
+        vm.store(address(airdropVesting), bytes32(AIRDROP_MERKLE_ROOT_SLOT), leaf);
+    }
+
+    function _emptyProof() internal pure returns (bytes32[] memory) {
+        return new bytes32[](0);
+    }
+
+    function _claimAs(address user, uint8 tier) internal {
+        _installSingleLeafRoot(user, tier);
+        bytes32[] memory proof = new bytes32[](0);
+        vm.prank(user);
+        airdropVesting.claimAirdrop(tier, proof);
+    }
+
     /// @dev Register all 50 agents via IdentityGateway, warp past cooldown, enable voting
     function _registerAndEnableAllAgents() internal {
         // Register all agents via gateway (verifier calls)
@@ -386,8 +405,7 @@ contract M2Integration is Test {
         // --- AirdropVesting integration ---
         // Agent 0 claims an airdrop first (needed for recordVote to work)
         address agent0 = agents[0];
-        vm.prank(agent0);
-        airdropVesting.claimAirdrop(0); // Tier 0
+        _claimAs(agent0, 0); // Tier 0
 
         // Verify agent0 has airdrop allocation
         IAirdropVesting.AirdropAllocation memory allocBefore = airdropVesting.getAllocation(agent0);

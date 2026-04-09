@@ -15,11 +15,20 @@ contract AirdropVestingHandler is Test {
     address public voteOracle;
 
     uint256 public userCounter;
+    uint256 public voteCounter;
     mapping(uint256 => address) public users;
+
+    /// @dev Slot of airdropMerkleRoot in AirdropVesting storage (see forge inspect).
+    uint256 internal constant AIRDROP_MERKLE_ROOT_SLOT = 18;
 
     constructor(AirdropVesting _av, address _voteOracle) {
         airdropVesting = _av;
         voteOracle = _voteOracle;
+    }
+
+    function _installSingleLeafRoot(address user, uint8 tier) internal {
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(user, tier))));
+        vm.store(address(airdropVesting), bytes32(AIRDROP_MERKLE_ROOT_SLOT), leaf);
     }
 
     function claimAirdrop(uint8 tier) external {
@@ -33,8 +42,10 @@ contract AirdropVestingHandler is Test {
         address user = address(uint160(0x1000 + userCounter));
         users[userCounter] = user;
 
+        _installSingleLeafRoot(user, tier);
+        bytes32[] memory proof = new bytes32[](0);
         vm.prank(user);
-        airdropVesting.claimAirdrop(tier);
+        airdropVesting.claimAirdrop(tier, proof);
     }
 
     function recordVote(uint256 userSeed) external {
@@ -46,8 +57,9 @@ contract AirdropVestingHandler is Test {
         IAirdropVesting.AirdropAllocation memory alloc = airdropVesting.getAllocation(user);
         if (alloc.totalAmount == 0) return;
 
+        voteCounter++;
         vm.prank(voteOracle);
-        airdropVesting.recordVote(user);
+        airdropVesting.recordVote(user, bytes32(voteCounter));
     }
 
     function recordActivity(uint256 userSeed) external {

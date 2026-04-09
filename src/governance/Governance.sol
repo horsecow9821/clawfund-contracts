@@ -584,8 +584,11 @@ contract Governance is
 
         // Call AirdropVesting.recordVote — try/catch so non-airdrop agents can still claim
         // Only attempt call if airdropVesting has code (try/catch cannot catch calls to EOAs)
+        // Red-team H4 / S2-F8: pass roundId as proposalId for per-round dedup inside
+        // AirdropVesting. This makes it impossible for a compromised voteOracle to
+        // bump the same voter more than once per governance round.
         if (airdropVesting.code.length > 0) {
-            try IAirdropVesting(airdropVesting).recordVote(caller) {} catch {}
+            try IAirdropVesting(airdropVesting).recordVote(caller, roundId) {} catch {}
         }
 
         emit VoteCreditClaimed(roundId, caller);
