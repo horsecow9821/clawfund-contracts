@@ -13,6 +13,9 @@ interface ITreasury {
     event SignerRemoved(address indexed signer);
     event ThresholdUpdated(uint256 oldThreshold, uint256 newThreshold);
     event TreasuryInitialized(address token, address fundIsolation, uint256 threshold, uint256 signerCount);
+    /// @dev Red-team S3-F4 (C6) fix: signer-change timelock.
+    event SignerChangeProposed(bytes32 indexed key, address indexed target, uint256 newThreshold, uint256 readyAt);
+    event SignerChangeCancelled(bytes32 indexed key);
 
     // ============ Errors ============
     error NotSigner();
@@ -29,6 +32,9 @@ interface ITreasury {
     error SignerAlreadyExists(address signer);
     error SignerNotFound(address signer);
     error MinimumSignersRequired(uint256 minimum);
+    /// @dev Red-team S3-F4 (C6) fix: signer-change timelock.
+    error SignerChangeNotProposed(bytes32 key);
+    error SignerChangeNotReady(bytes32 key, uint256 readyAt, uint256 now_);
 
     // ============ Enums ============
     enum ProposalStatus {
@@ -75,9 +81,16 @@ interface ITreasury {
     function signProposal(uint256 proposalId) external;
     function executeSpending(uint256 proposalId) external;
     function cancelSpending(uint256 proposalId) external;
-    function addSigner(address signer) external;
-    function removeSigner(address signer) external;
-    function updateThreshold(uint256 newThreshold) external;
+    // Red-team S3-F4 (C6) fix: signer-change ops are now 2-step with 48h timelock.
+    function proposeAddSigner(address signer) external;
+    function executeAddSigner(address signer) external;
+    function cancelAddSigner(address signer) external;
+    function proposeRemoveSigner(address signer) external;
+    function executeRemoveSigner(address signer) external;
+    function cancelRemoveSigner(address signer) external;
+    function proposeUpdateThreshold(uint256 newThreshold) external;
+    function executeUpdateThreshold(uint256 newThreshold) external;
+    function cancelUpdateThreshold(uint256 newThreshold) external;
     function resetAnnualBudget() external;
 
     // ============ UUPS ============

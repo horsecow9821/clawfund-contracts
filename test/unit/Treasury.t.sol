@@ -427,12 +427,16 @@ contract TreasuryTest is Test {
         treasury.resetAnnualBudget();
     }
 
-    // ============ Signer Management Tests ============
+    // ============ Signer Management Tests (red-team C6: 2-step + 48h timelock) ============
+
+    uint256 internal constant SIG_DELAY = 48 hours;
 
     function test_addSigner_works() public {
         address newSigner = makeAddr("newSigner");
 
-        treasury.addSigner(newSigner);
+        treasury.proposeAddSigner(newSigner);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeAddSigner(newSigner);
 
         assertTrue(treasury.isSigner(newSigner));
         assertEq(treasury.signerCount(), 4);
@@ -444,21 +448,46 @@ contract TreasuryTest is Test {
 
         vm.prank(signer1);
         vm.expectRevert();
-        treasury.addSigner(newSigner);
+        treasury.proposeAddSigner(newSigner);
     }
 
     function test_addSigner_revertsZeroAddress() public {
         vm.expectRevert(ITreasury.ZeroAddress.selector);
-        treasury.addSigner(address(0));
+        treasury.proposeAddSigner(address(0));
     }
 
     function test_addSigner_revertsDuplicate() public {
         vm.expectRevert(abi.encodeWithSelector(ITreasury.SignerAlreadyExists.selector, signer1));
-        treasury.addSigner(signer1);
+        treasury.proposeAddSigner(signer1);
+    }
+
+    // Red-team C6 regression: execute before delay must revert.
+    function test_addSigner_revertsIfExecuteBeforeDelay() public {
+        address newSigner = makeAddr("newSigner");
+        treasury.proposeAddSigner(newSigner);
+        // Execute immediately (no warp) — must revert with SignerChangeNotReady.
+        vm.expectRevert();
+        treasury.executeAddSigner(newSigner);
+    }
+
+    function test_addSigner_revertsIfNotProposed() public {
+        vm.expectRevert();
+        treasury.executeAddSigner(makeAddr("noProposal"));
+    }
+
+    function test_addSigner_cancellable() public {
+        address newSigner = makeAddr("newSigner");
+        treasury.proposeAddSigner(newSigner);
+        treasury.cancelAddSigner(newSigner);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        vm.expectRevert();
+        treasury.executeAddSigner(newSigner);
     }
 
     function test_removeSigner_works() public {
-        treasury.removeSigner(signer3);
+        treasury.proposeRemoveSigner(signer3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer3);
 
         assertFalse(treasury.isSigner(signer3));
         assertEq(treasury.signerCount(), 2);
@@ -467,48 +496,67 @@ contract TreasuryTest is Test {
     function test_removeSigner_revertsNonOwner() public {
         vm.prank(signer1);
         vm.expectRevert();
-        treasury.removeSigner(signer3);
+        treasury.proposeRemoveSigner(signer3);
     }
 
     function test_removeSigner_revertsMinimumSigners() public {
-        // Remove one signer -> 2 remain. Remove another -> should revert (minimum 2)
-        treasury.removeSigner(signer3);
+        // Remove one signer -> 2 remain. Propose another -> schedule ok,
+        // but execute must revert (minimum 2 signers required).
+        treasury.proposeRemoveSigner(signer3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer3);
+
+        treasury.proposeRemoveSigner(signer2);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
         vm.expectRevert(abi.encodeWithSelector(ITreasury.MinimumSignersRequired.selector, 2));
-        treasury.removeSigner(signer2);
+        treasury.executeRemoveSigner(signer2);
     }
 
     function test_removeSigner_revertsIfThresholdInvalid() public {
-        // With threshold=2 and 3 signers, removing one signer leaves 2 signers, threshold=2 is still valid.
-        // But let's set threshold=3 first, then removing one should fail
-        treasury.updateThreshold(3);
+        // Schedule + execute updateThreshold(3) first.
+        treasury.proposeUpdateThreshold(3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeUpdateThreshold(3);
+
+        // Now propose + execute removeSigner(signer3) — should revert at execute.
+        treasury.proposeRemoveSigner(signer3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
         vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 3, 2));
-        treasury.removeSigner(signer3);
+        treasury.executeRemoveSigner(signer3);
     }
 
     function test_removeSigner_revertsSignerNotFound() public {
         vm.expectRevert(abi.encodeWithSelector(ITreasury.SignerNotFound.selector, alice));
-        treasury.removeSigner(alice);
+        treasury.proposeRemoveSigner(alice);
     }
 
     function test_updateThreshold_works() public {
-        treasury.updateThreshold(3);
+        treasury.proposeUpdateThreshold(3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeUpdateThreshold(3);
         assertEq(treasury.threshold(), 3);
     }
 
     function test_updateThreshold_revertsNonOwner() public {
         vm.prank(signer1);
         vm.expectRevert();
-        treasury.updateThreshold(3);
+        treasury.proposeUpdateThreshold(3);
     }
 
     function test_updateThreshold_revertsInvalid() public {
-        // threshold 0
+        // threshold 0 -> propose must revert
         vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 0, 3));
-        treasury.updateThreshold(0);
+        treasury.proposeUpdateThreshold(0);
 
-        // threshold > signerCount
+        // threshold > signerCount -> propose must revert
         vm.expectRevert(abi.encodeWithSelector(ITreasury.InvalidThreshold.selector, 4, 3));
-        treasury.updateThreshold(4);
+        treasury.proposeUpdateThreshold(4);
+    }
+
+    function test_updateThreshold_revertsBeforeDelay() public {
+        treasury.proposeUpdateThreshold(3);
+        vm.expectRevert();
+        treasury.executeUpdateThreshold(3);
     }
 
     // ============ View Functions Tests ============
@@ -570,21 +618,27 @@ contract TreasuryTest is Test {
 
     function test_addSigner_emitsEvent() public {
         address newSigner = makeAddr("newSigner");
+        treasury.proposeAddSigner(newSigner);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
         vm.expectEmit(true, false, false, false);
         emit ITreasury.SignerAdded(newSigner);
-        treasury.addSigner(newSigner);
+        treasury.executeAddSigner(newSigner);
     }
 
     function test_removeSigner_emitsEvent() public {
+        treasury.proposeRemoveSigner(signer3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
         vm.expectEmit(true, false, false, false);
         emit ITreasury.SignerRemoved(signer3);
-        treasury.removeSigner(signer3);
+        treasury.executeRemoveSigner(signer3);
     }
 
     function test_updateThreshold_emitsEvent() public {
+        treasury.proposeUpdateThreshold(3);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
         vm.expectEmit(false, false, false, true);
         emit ITreasury.ThresholdUpdated(2, 3);
-        treasury.updateThreshold(3);
+        treasury.executeUpdateThreshold(3);
     }
 
     function test_annualBudgetReset_emitsEvent() public {
@@ -726,8 +780,9 @@ contract TreasuryTest is Test {
     // ============ Signer Swap-and-Pop Tests ============
 
     function test_removeSigner_removesFirstSigner() public {
-        // Remove signer1 (index 0): should swap with last element
-        treasury.removeSigner(signer1);
+        treasury.proposeRemoveSigner(signer1);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer1);
 
         assertFalse(treasury.isSigner(signer1));
         assertEq(treasury.signerCount(), 2);
@@ -737,8 +792,9 @@ contract TreasuryTest is Test {
     }
 
     function test_removeSigner_removesMiddleSigner() public {
-        // Remove signer2 (index 1): should swap with last element
-        treasury.removeSigner(signer2);
+        treasury.proposeRemoveSigner(signer2);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer2);
 
         assertFalse(treasury.isSigner(signer2));
         assertEq(treasury.signerCount(), 2);

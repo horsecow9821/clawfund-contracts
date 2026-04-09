@@ -51,7 +51,8 @@ contract DeployM1 is Script {
         _configure(multisig);
         _distribute(deployer);
         _registerPools(deployer, multisig);
-        _removeDeployerFromTreasury(deployer);
+        // C6 + C10 note: Treasury is initialized with its final 3 signers
+        // directly (no deployer), so no post-deploy signer mutation is needed.
         _transferOwnerships(multisig);
 
         vm.stopBroadcast();
@@ -89,10 +90,16 @@ contract DeployM1 is Script {
         // 6. FundIsolation (UUPS proxy)
         _deployFundIsolation(multisig);
 
-        // 7. Treasury (UUPS proxy) — 4 signers at init (deployer + 3 permanent),
-        //    deployer is removed post-deployment leaving a resilient 2-of-3
-        //    (multisig, founderColdWallet, founderHotWallet). See red-team S5-F3 / C10.
-        _deployTreasury(deployer, multisig, founderColdWallet, founderHotWallet);
+        // 7. Treasury (UUPS proxy) — initialize directly with the final 3
+        //    signers [multisig, founderColdWallet, founderHotWallet] and
+        //    threshold 2. Red-team C10 (S5-F3) needed a resilient 2-of-3,
+        //    and red-team C6 (S3-F4) replaced the one-step removeSigner
+        //    with a 48h timelock, so the old "init with deployer + remove
+        //    post-deploy" dance is no longer feasible. Going directly to
+        //    the final 3 signers achieves both goals cleanly: deployer
+        //    never was a signer, and any future signer-set changes require
+        //    propose + 48h delay + execute.
+        _deployTreasury(multisig, founderColdWallet, founderHotWallet);
 
         // 8. AirdropVesting (UUPS proxy)
         _deployAirdropVesting(multisig);
@@ -120,23 +127,19 @@ contract DeployM1 is Script {
         console.log("FundIsolation (proxy):", address(proxy));
     }
 
-    /// @dev Red-team S5-F3 (C10) fix: initialize with 4 signers so that the
-    ///      post-deploy state (after deployer removal) is 2-of-3 rather than
-    ///      the previous 2-of-2 dead-man switch. Losing any single key no
-    ///      longer bricks the 300M OPC Treasury.
-    ///      Post-deploy set: [multisig, founderColdWallet, founderHotWallet].
+    /// @dev Red-team C6 + C10 combined fix: initialize directly with the
+    ///      operational 3 signers (no deployer) and threshold 2. See
+    ///      call-site comment in _deployContracts for rationale.
     function _deployTreasury(
-        address deployer,
         address multisig,
         address founderColdWallet,
         address founderHotWallet
     ) internal {
         Treasury tImpl = new Treasury();
-        address[] memory signers = new address[](4);
-        signers[0] = deployer;
-        signers[1] = multisig;
-        signers[2] = founderColdWallet;
-        signers[3] = founderHotWallet;
+        address[] memory signers = new address[](3);
+        signers[0] = multisig;
+        signers[1] = founderColdWallet;
+        signers[2] = founderHotWallet;
         bytes memory initData =
             abi.encodeCall(Treasury.initialize, (address(opcToken), address(fundIsolation), signers, 2));
         ERC1967Proxy proxy = new ERC1967Proxy(address(tImpl), initData);
@@ -234,18 +237,6 @@ contract DeployM1 is Script {
     function _registerPoolNoDeposit(string memory name, address manager) internal {
         bytes32 poolId = keccak256(abi.encodePacked(name));
         fundIsolation.registerPool(poolId, name, manager);
-    }
-
-    // ============ Treasury Signer Cleanup ============
-
-    /// @notice Remove deployer from Treasury signers immediately after pool registration.
-    /// @dev    Must run before _transferOwnerships() because removeSigner() is onlyOwner
-    ///         and ownership of Treasury is still held by the deployer at this point.
-    ///         Prevents the deployer EOA from remaining a permanent multisig signer
-    ///         after deployment, which would otherwise be a key-leak risk.
-    function _removeDeployerFromTreasury(address deployer) internal {
-        treasury.removeSigner(deployer);
-        console.log("Treasury: deployer removed from signers");
     }
 
     // ============ Ownership Transfers ============

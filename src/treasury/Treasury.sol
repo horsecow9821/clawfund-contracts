@@ -35,8 +35,17 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
 
     SpendingProposal[] private _proposals;
 
+    // --- Signer change timelock (red-team S3-F4 / C6 fix) ---
+    /// @notice 48h delay between proposing a signer-set change and executing it.
+    uint256 public constant SIGNER_CHANGE_DELAY = 48 hours;
+
+    /// @notice Mapping from keccak256(kind, target) -> ready-at timestamp.
+    ///         kind is "ADD", "REMOVE", or "THRESHOLD" encoded as a bytes32.
+    mapping(bytes32 => uint256) private _signerChangeReadyAt;
+
     // --- Gap for upgrades ---
-    uint256[50] private _gap;
+    // Reduced from [50] to [49] after adding _signerChangeReadyAt mapping slot.
+    uint256[49] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -214,32 +223,95 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         emit AnnualBudgetReset(_yearNumber, currentYearBudget);
     }
 
-    // ============ Signer Management ============
+    // ============ Signer Management (red-team S3-F4 / C6 fix: 48h timelock) ============
+    //
+    // Previously addSigner / removeSigner / updateThreshold were one-step
+    // onlyOwner. A compromised 1-of-N Safe key (or even a non-malicious
+    // wire-fraud social-engineering tx) could instantly mint attacker signers
+    // or drop the threshold, then drain the Treasury via a normal proposal.
+    //
+    // Fixed pattern (per instructions §6 "simplified version"):
+    //   1. owner calls propose{AddSigner,RemoveSigner,UpdateThreshold}(...)
+    //   2. wait SIGNER_CHANGE_DELAY (48h)
+    //   3. owner calls execute{AddSigner,RemoveSigner,UpdateThreshold}(...)
+    //
+    // Owner can also cancel{AddSigner,RemoveSigner,UpdateThreshold}(...)
+    // at any time during the delay window.
+    //
+    // The direct (one-step) addSigner/removeSigner/updateThreshold entry
+    // points have been REMOVED to prevent a future refactor from silently
+    // reintroducing the bug.
 
-    /// @notice Add a new signer
-    /// @param signer The address to add as a signer
-    function addSigner(address signer) external onlyOwner {
+    function _keyAdd(address signer) internal pure returns (bytes32) {
+        return keccak256(abi.encode("ADD", signer));
+    }
+
+    function _keyRemove(address signer) internal pure returns (bytes32) {
+        return keccak256(abi.encode("REMOVE", signer));
+    }
+
+    function _keyThreshold(uint256 newThreshold) internal pure returns (bytes32) {
+        return keccak256(abi.encode("THRESHOLD", newThreshold));
+    }
+
+    function signerChangeReadyAt(bytes32 key) external view returns (uint256) {
+        return _signerChangeReadyAt[key];
+    }
+
+    /// @notice Schedule adding a new signer. Caller (owner) must wait
+    ///         SIGNER_CHANGE_DELAY before calling `executeAddSigner`.
+    function proposeAddSigner(address signer) external onlyOwner {
         if (signer == address(0)) revert ZeroAddress();
         if (_signerSet[signer]) revert SignerAlreadyExists(signer);
+        bytes32 key = _keyAdd(signer);
+        _signerChangeReadyAt[key] = block.timestamp + SIGNER_CHANGE_DELAY;
+        emit SignerChangeProposed(key, signer, 0, block.timestamp + SIGNER_CHANGE_DELAY);
+    }
 
+    function executeAddSigner(address signer) external onlyOwner {
+        bytes32 key = _keyAdd(signer);
+        uint256 readyAt = _signerChangeReadyAt[key];
+        if (readyAt == 0) revert SignerChangeNotProposed(key);
+        if (block.timestamp < readyAt) revert SignerChangeNotReady(key, readyAt, block.timestamp);
+        if (_signerSet[signer]) revert SignerAlreadyExists(signer);
+
+        delete _signerChangeReadyAt[key];
         _signerSet[signer] = true;
         signers.push(signer);
 
         emit SignerAdded(signer);
     }
 
-    /// @notice Remove a signer
-    /// @param signer The address to remove from signers
-    function removeSigner(address signer) external onlyOwner {
+    function cancelAddSigner(address signer) external onlyOwner {
+        bytes32 key = _keyAdd(signer);
+        if (_signerChangeReadyAt[key] == 0) revert SignerChangeNotProposed(key);
+        delete _signerChangeReadyAt[key];
+        emit SignerChangeCancelled(key);
+    }
+
+    /// @notice Schedule removing an existing signer.
+    function proposeRemoveSigner(address signer) external onlyOwner {
+        if (!_signerSet[signer]) revert SignerNotFound(signer);
+        bytes32 key = _keyRemove(signer);
+        _signerChangeReadyAt[key] = block.timestamp + SIGNER_CHANGE_DELAY;
+        emit SignerChangeProposed(key, signer, 0, block.timestamp + SIGNER_CHANGE_DELAY);
+    }
+
+    function executeRemoveSigner(address signer) external onlyOwner {
+        bytes32 key = _keyRemove(signer);
+        uint256 readyAt = _signerChangeReadyAt[key];
+        if (readyAt == 0) revert SignerChangeNotProposed(key);
+        if (block.timestamp < readyAt) revert SignerChangeNotReady(key, readyAt, block.timestamp);
         if (!_signerSet[signer]) revert SignerNotFound(signer);
 
         uint256 newCount = signers.length - 1;
         if (newCount < MIN_SIGNERS) revert MinimumSignersRequired(MIN_SIGNERS);
         if (threshold > newCount) revert InvalidThreshold(threshold, newCount);
 
+        delete _signerChangeReadyAt[key];
         _signerSet[signer] = false;
 
-        // Find and remove from array (swap and pop)
+        // swap-and-pop
         for (uint256 i; i < signers.length;) {
             if (signers[i] == signer) {
                 signers[i] = signers[signers.length - 1];
@@ -254,17 +326,44 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         emit SignerRemoved(signer);
     }
 
-    /// @notice Update the required signature threshold
-    /// @param newThreshold The new threshold value
-    function updateThreshold(uint256 newThreshold) external onlyOwner {
+    function cancelRemoveSigner(address signer) external onlyOwner {
+        bytes32 key = _keyRemove(signer);
+        if (_signerChangeReadyAt[key] == 0) revert SignerChangeNotProposed(key);
+        delete _signerChangeReadyAt[key];
+        emit SignerChangeCancelled(key);
+    }
+
+    /// @notice Schedule a threshold change.
+    function proposeUpdateThreshold(uint256 newThreshold) external onlyOwner {
+        if (newThreshold < 1 || newThreshold > signers.length) {
+            revert InvalidThreshold(newThreshold, signers.length);
+        }
+        bytes32 key = _keyThreshold(newThreshold);
+        _signerChangeReadyAt[key] = block.timestamp + SIGNER_CHANGE_DELAY;
+        emit SignerChangeProposed(key, address(0), newThreshold, block.timestamp + SIGNER_CHANGE_DELAY);
+    }
+
+    function executeUpdateThreshold(uint256 newThreshold) external onlyOwner {
+        bytes32 key = _keyThreshold(newThreshold);
+        uint256 readyAt = _signerChangeReadyAt[key];
+        if (readyAt == 0) revert SignerChangeNotProposed(key);
+        if (block.timestamp < readyAt) revert SignerChangeNotReady(key, readyAt, block.timestamp);
         if (newThreshold < 1 || newThreshold > signers.length) {
             revert InvalidThreshold(newThreshold, signers.length);
         }
 
+        delete _signerChangeReadyAt[key];
         uint256 oldThreshold = threshold;
         threshold = newThreshold;
 
         emit ThresholdUpdated(oldThreshold, newThreshold);
+    }
+
+    function cancelUpdateThreshold(uint256 newThreshold) external onlyOwner {
+        bytes32 key = _keyThreshold(newThreshold);
+        if (_signerChangeReadyAt[key] == 0) revert SignerChangeNotProposed(key);
+        delete _signerChangeReadyAt[key];
+        emit SignerChangeCancelled(key);
     }
 
     // ============ View Functions ============
