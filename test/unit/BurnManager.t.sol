@@ -305,14 +305,62 @@ contract BurnManagerTest is Test {
 
     function test_upgradeToAndCall_onlyOwner() public {
         BurnManager newImpl = new BurnManager();
-        // Owner can upgrade
+        // Owner must schedule first, wait 72h, then execute.
+        burnManager.scheduleUpgrade(address(newImpl));
+        vm.warp(block.timestamp + 72 hours + 1);
         burnManager.upgradeToAndCall(address(newImpl), "");
 
-        // Non-owner cannot upgrade
+        // Non-owner cannot schedule even the next upgrade
         BurnManager anotherImpl = new BurnManager();
         vm.prank(alice);
         vm.expectRevert();
+        burnManager.scheduleUpgrade(address(anotherImpl));
+
+        // And non-owner cannot call upgradeToAndCall directly either
+        vm.prank(alice);
+        vm.expectRevert();
         burnManager.upgradeToAndCall(address(anotherImpl), "");
+    }
+
+    // --- Red-team C2/C5 regression tests ---
+
+    function test_upgrade_revertsIfNotScheduled() public {
+        BurnManager newImpl = new BurnManager();
+        vm.expectRevert(IBurnManager.UpgradeNotScheduled.selector);
+        burnManager.upgradeToAndCall(address(newImpl), "");
+    }
+
+    function test_upgrade_revertsIfBeforeDelay() public {
+        BurnManager newImpl = new BurnManager();
+        burnManager.scheduleUpgrade(address(newImpl));
+        // No warp -> must revert
+        vm.expectRevert();
+        burnManager.upgradeToAndCall(address(newImpl), "");
+    }
+
+    function test_upgrade_revertsIfWrongImpl() public {
+        BurnManager newImpl = new BurnManager();
+        BurnManager otherImpl = new BurnManager();
+        burnManager.scheduleUpgrade(address(newImpl));
+        vm.warp(block.timestamp + 72 hours + 1);
+        vm.expectRevert();
+        burnManager.upgradeToAndCall(address(otherImpl), "");
+    }
+
+    function test_cancelUpgrade_clearsSchedule() public {
+        BurnManager newImpl = new BurnManager();
+        burnManager.scheduleUpgrade(address(newImpl));
+        burnManager.cancelUpgrade();
+        vm.warp(block.timestamp + 72 hours + 1);
+        vm.expectRevert(IBurnManager.UpgradeNotScheduled.selector);
+        burnManager.upgradeToAndCall(address(newImpl), "");
+    }
+
+    function test_scheduleUpgrade_onlyOwner() public {
+        BurnManager newImpl = new BurnManager();
+        vm.prank(alice);
+        vm.expectRevert();
+        burnManager.scheduleUpgrade(address(newImpl));
     }
 
     // === Helpers ===

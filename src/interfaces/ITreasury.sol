@@ -16,6 +16,9 @@ interface ITreasury {
     /// @dev Red-team S3-F4 (C6) fix: signer-change timelock.
     event SignerChangeProposed(bytes32 indexed key, address indexed target, uint256 newThreshold, uint256 readyAt);
     event SignerChangeCancelled(bytes32 indexed key);
+    /// @dev Red-team C2/C5 fix: UUPS upgrade timelock.
+    event UpgradeScheduled(address indexed newImpl, uint256 readyAt);
+    event UpgradeCancelled(address indexed oldPendingImpl);
 
     // ============ Errors ============
     error NotSigner();
@@ -35,6 +38,10 @@ interface ITreasury {
     /// @dev Red-team S3-F4 (C6) fix: signer-change timelock.
     error SignerChangeNotProposed(bytes32 key);
     error SignerChangeNotReady(bytes32 key, uint256 readyAt, uint256 now_);
+    /// @dev Red-team C2/C5 fix: UUPS upgrade timelock.
+    error UpgradeNotScheduled();
+    error UpgradeImplementationMismatch(address expected, address got);
+    error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
 
     // ============ Enums ============
     enum ProposalStatus {

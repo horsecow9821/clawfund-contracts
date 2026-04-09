@@ -22,6 +22,9 @@ interface IFundIsolation {
     event ManagerUpdated(bytes32 indexed poolId, address oldManager, address newManager);
     event FundIsolationInitialized(address token, address multisig, uint256 timelock);
     event GovernanceSet(address indexed governance);
+    // UUPS upgrade timelock (red-team C2/C5)
+    event UpgradeScheduled(address indexed newImpl, uint256 readyAt);
+    event UpgradeCancelled(address indexed oldPendingImpl);
 
     // ============ Errors ============
     error PoolAlreadyExists(bytes32 poolId);
@@ -39,6 +42,10 @@ interface IFundIsolation {
     error CommunityVoteNotPassed(uint256 proposalId);
     error TimelockTooShort(uint256 minimum);
     error GovernanceAlreadySet();
+    // UUPS upgrade timelock (red-team C2/C5)
+    error UpgradeNotScheduled();
+    error UpgradeImplementationMismatch(address expected, address got);
+    error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
 
     // ============ Enums ============
     enum TransferStatus {

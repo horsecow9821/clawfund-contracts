@@ -26,9 +26,18 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     /// @dev Red-team S1-F1 fix: burnFee now requires msg.sender == from OR msg.sender == feeRouter.
     address public feeRouter;
 
+    // --- UUPS upgrade timelock (red-team C2/S2-F2 + C5/S3-F3 fix) ---
+    /// @notice 72h delay between scheduling a new implementation and executing the upgrade.
+    uint256 public constant UPGRADE_DELAY = 72 hours;
+    /// @notice Pending implementation queued via scheduleUpgrade. Consumed by _authorizeUpgrade.
+    address public pendingUpgradeImpl;
+    /// @notice Earliest block.timestamp at which the pending upgrade may execute.
+    uint256 public pendingUpgradeReadyAt;
+
     // --- Gap for upgrades ---
-    // Reduced from [50] to [49] after adding `feeRouter` storage slot (red-team Round 1 C1 fix).
-    uint256[49] private _gap;
+    // Reduced [50]->[49] for feeRouter (C1) then [49]->[47] for
+    // pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
+    uint256[47] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -150,7 +159,40 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
         emit FeeRouterSet(_feeRouter);
     }
 
-    /// @notice UUPS upgrade authorization
+    // ============ UUPS upgrade timelock ============
+
+    /// @notice Schedule a new implementation. Must be called >= UPGRADE_DELAY
+    ///         before executing the upgrade via upgradeToAndCall.
+    /// @dev Red-team C2/C5 fix. Prevents a compromised 1-of-2 Safe signing
+    ///      key from draining this contract in a single tx via malicious
+    ///      upgradeToAndCall. Owner must announce the new impl on-chain
+    ///      72h in advance, giving off-chain monitors time to alert.
+    function scheduleUpgrade(address newImpl) external onlyOwner {
+        if (newImpl == address(0)) revert ZeroAddress();
+        pendingUpgradeImpl = newImpl;
+        pendingUpgradeReadyAt = block.timestamp + UPGRADE_DELAY;
+        emit UpgradeScheduled(newImpl, pendingUpgradeReadyAt);
+    }
+
+    /// @notice Cancel a previously scheduled upgrade.
+    function cancelUpgrade() external onlyOwner {
+        address oldPending = pendingUpgradeImpl;
+        if (oldPending == address(0)) revert UpgradeNotScheduled();
+        pendingUpgradeImpl = address(0);
+        pendingUpgradeReadyAt = 0;
+        emit UpgradeCancelled(oldPending);
+    }
+
+    /// @notice UUPS upgrade authorization (enforces timelock).
     /// @param newImplementation The new implementation address
-    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}
+    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {
+        address pending = pendingUpgradeImpl;
+        if (pending == address(0)) revert UpgradeNotScheduled();
+        if (pending != newImplementation) revert UpgradeImplementationMismatch(pending, newImplementation);
+        if (block.timestamp < pendingUpgradeReadyAt) {
+            revert UpgradeNotReady(pendingUpgradeReadyAt, block.timestamp);
+        }
+        pendingUpgradeImpl = address(0);
+        pendingUpgradeReadyAt = 0;
+    }
 }

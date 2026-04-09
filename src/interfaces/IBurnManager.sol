@@ -11,6 +11,9 @@ interface IBurnManager {
     event ThresholdsUpdated(uint256[5] thresholds, uint256[5] rates, address indexed updater);
     event GovernanceSet(address indexed governance);
     event FeeRouterSet(address indexed feeRouter);
+    // UUPS upgrade timelock (C2/C5)
+    event UpgradeScheduled(address indexed newImpl, uint256 readyAt);
+    event UpgradeCancelled(address indexed oldPendingImpl);
 
     // ============ Errors ============
     error NotGovernance();
@@ -20,6 +23,10 @@ interface IBurnManager {
     error InvalidRates();
     error ZeroAddress();
     error FeeRouterAlreadySet();
+    // UUPS upgrade timelock (C2/C5)
+    error UpgradeNotScheduled();
+    error UpgradeImplementationMismatch(address expected, address got);
+    error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
 
     // ============ Structs ============
     struct BurnTier {

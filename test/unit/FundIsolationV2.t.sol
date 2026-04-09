@@ -154,8 +154,10 @@ contract FundIsolationV2Test is Test {
         uint256 poolBBalance = isolation.getPoolBalance(poolB);
         uint256 preTransferCount = isolation.transferCount();
 
-        // --- Perform UUPS upgrade ---
+        // --- Perform UUPS upgrade (with C2/C5 72h timelock) ---
         FundIsolation newImpl = new FundIsolation();
+        isolation.scheduleUpgrade(address(newImpl));
+        vm.warp(block.timestamp + 72 hours + 1);
         isolation.upgradeToAndCall(address(newImpl), "");
 
         // --- Verify scalar state ---
@@ -195,8 +197,9 @@ contract FundIsolationV2Test is Test {
         assertTrue(postTransfer.communityVotePassed, "communityVotePassed should be true");
         assertEq(uint8(postTransfer.status), uint8(IFundIsolation.TransferStatus.Pending), "transfer status mismatch");
 
-        // Verify the transfer can still be executed post-upgrade
-        vm.warp(block.timestamp + TIMELOCK + 1);
+        // Verify the transfer can still be executed post-upgrade.
+        // (No additional warp needed — the upgrade's 72h timelock already
+        // advanced us past the cross-pool transfer's 48h timelock.)
         vm.prank(bob);
         isolation.executeCrossPoolTransfer(proposalId);
 

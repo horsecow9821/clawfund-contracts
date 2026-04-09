@@ -14,6 +14,9 @@ interface IAirdropVesting {
     event ActivityRecorded(address indexed user, uint256 timestamp);
     event OracleUpdated(address indexed oldOracle, address indexed newOracle);
     event FreezeManagerUpdated(address indexed oldManager, address indexed newManager);
+    // UUPS upgrade timelock (red-team C2/C5)
+    event UpgradeScheduled(address indexed newImpl, uint256 readyAt);
+    event UpgradeCancelled(address indexed oldPendingImpl);
 
     // ============ Errors ============
     error AlreadyAllocated(address recipient);
@@ -26,6 +29,10 @@ interface IAirdropVesting {
     error InvalidTier(uint8 tier);
     error ZeroAddress();
     error AccountFrozen(address account);
+    // UUPS upgrade timelock (red-team C2/C5)
+    error UpgradeNotScheduled();
+    error UpgradeImplementationMismatch(address expected, address got);
+    error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
 
     // ============ Enums ============
     enum ReleasePhase {

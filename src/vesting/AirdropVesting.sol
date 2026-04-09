@@ -38,8 +38,17 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     mapping(address => AirdropAllocation) private _allocations;
     TierInfo[3] private _tiers;
 
+    // --- UUPS upgrade timelock (red-team C2/S2-F2 + C5/S3-F3 fix) ---
+    /// @notice 72h delay between scheduling a new implementation and executing the upgrade.
+    uint256 public constant UPGRADE_DELAY = 72 hours;
+    /// @notice Pending implementation queued via scheduleUpgrade. Consumed by _authorizeUpgrade.
+    address public pendingUpgradeImpl;
+    /// @notice Earliest block.timestamp at which the pending upgrade may execute.
+    uint256 public pendingUpgradeReadyAt;
+
     // ============ Upgrade gap ============
-    uint256[50] private _gap;
+    // Reduced [50]->[48] for pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
+    uint256[48] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -361,7 +370,37 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         }
     }
 
-    /// @notice UUPS upgrade authorization
+    // ============ UUPS upgrade timelock ============
+
+    /// @notice Schedule a new implementation. Red-team S2-F2 (C2) fix.
+    ///         Prevents single-tx drain of the 150M OPC airdrop pool via
+    ///         malicious upgradeToAndCall by a compromised owner key.
+    function scheduleUpgrade(address newImpl) external onlyOwner {
+        if (newImpl == address(0)) revert ZeroAddress();
+        pendingUpgradeImpl = newImpl;
+        pendingUpgradeReadyAt = block.timestamp + UPGRADE_DELAY;
+        emit UpgradeScheduled(newImpl, pendingUpgradeReadyAt);
+    }
+
+    /// @notice Cancel a previously scheduled upgrade.
+    function cancelUpgrade() external onlyOwner {
+        address oldPending = pendingUpgradeImpl;
+        if (oldPending == address(0)) revert UpgradeNotScheduled();
+        pendingUpgradeImpl = address(0);
+        pendingUpgradeReadyAt = 0;
+        emit UpgradeCancelled(oldPending);
+    }
+
+    /// @notice UUPS upgrade authorization (enforces 72h timelock).
     /// @param newImplementation The new implementation address
-    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {}
+    function _authorizeUpgrade(address newImplementation) internal override onlyOwner {
+        address pending = pendingUpgradeImpl;
+        if (pending == address(0)) revert UpgradeNotScheduled();
+        if (pending != newImplementation) revert UpgradeImplementationMismatch(pending, newImplementation);
+        if (block.timestamp < pendingUpgradeReadyAt) {
+            revert UpgradeNotReady(pendingUpgradeReadyAt, block.timestamp);
+        }
+        pendingUpgradeImpl = address(0);
+        pendingUpgradeReadyAt = 0;
+    }
 }
