@@ -94,10 +94,21 @@ contract CreateInitialPool is Script {
     address public constant WETH_MAINNET = 0x4200000000000000000000000000000000000006;
 
     // ============ Pool Configuration ============
-    uint24 public constant FEE_TIER = 3000; // 0.3%
+    uint24 public constant FEE_TIER = 3000; // 0.3% — primary pool (seeded with liquidity)
     int24 public constant TICK_SPACING = 60; // For 0.3% fee tier
     int24 public constant MIN_TICK = -887272;
     int24 public constant MAX_TICK = 887272;
+
+    /// @notice All Uniswap V3 fee tiers on Base Mainnet.
+    /// @dev Red-team H14 / S5-F6 fix: pre-initialize EVERY fee tier at the
+    ///      correct sqrtPriceX96 so attackers cannot plant a poison pool on
+    ///      a non-primary tier. Without this, an attacker could spend a few
+    ///      dollars of gas to initialize 0.01% / 0.05% / 1% at a hostile
+    ///      price; aggregators and auto-routers that scan all fee tiers
+    ///      would then route victims' swaps through the poison pool.
+    uint24 public constant FEE_TIER_100 = 100;    // 0.01%
+    uint24 public constant FEE_TIER_500 = 500;    // 0.05%
+    uint24 public constant FEE_TIER_1000 = 10000; // 1%
 
     uint256 public constant OPC_AMOUNT = 5_000_000 * 1e18;
     uint256 public constant ETH_AMOUNT = 0.4 ether;
@@ -138,7 +149,9 @@ contract CreateInitialPool is Script {
         console.logInt(int256(tickUpper));
 
         // Red-team S5-F1 fix: pre-broadcast front-run check (extracted to
-        // avoid stack-too-deep in this script's main run()).
+        // avoid stack-too-deep in this script's main run()). Covers all 4
+        // fee tiers (H14 expansion below was not strictly needed for a
+        // deployment happening in one block, but is kept as defense-in-depth).
         _assertNoExistingPools(token0, token1);
 
         vm.startBroadcast(deployerKey);
@@ -152,7 +165,17 @@ contract CreateInitialPool is Script {
         IERC20(WETH_MAINNET).safeIncreaseAllowance(POSITION_MANAGER_MAINNET, ETH_AMOUNT);
         console.log("Approvals set");
 
-        // 3. Create + initialize the pool
+        // 3. Red-team H14 / S5-F6 fix: claim ALL 4 fee tiers at the correct
+        //    sqrtPriceX96 so attackers cannot plant poison pools. Only the
+        //    primary FEE_TIER (3000) receives liquidity; the other three
+        //    are merely initialized (no LP). If any were already
+        //    initialized at a hostile price by a front-runner, the slot0
+        //    readback below reverts the entire tx atomically.
+        _claimFeeTier(token0, token1, FEE_TIER_100, sqrtPriceX96);
+        _claimFeeTier(token0, token1, FEE_TIER_500, sqrtPriceX96);
+        _claimFeeTier(token0, token1, FEE_TIER_1000, sqrtPriceX96);
+
+        // Primary 0.3% pool (receives the full liquidity position).
         address pool = INonfungiblePositionManager(POSITION_MANAGER_MAINNET).createAndInitializePoolIfNecessary(
             token0, token1, FEE_TIER, sqrtPriceX96
         );
@@ -202,23 +225,54 @@ contract CreateInitialPool is Script {
 
     // ============ Helpers ============
 
-    /// @notice Revert if any of the 3 standard fee-tier pools already exist for
-    ///         (token0, token1). Red-team S5-F1 fix: blocks operators from
-    ///         minting liquidity against a pool that a front-runner
-    ///         pre-initialized at a hostile sqrtPriceX96.
+    /// @notice Revert if any of the 4 standard fee-tier pools already exist for
+    ///         (token0, token1). Red-team S5-F1 fix + H14 / S5-F6 expansion:
+    ///         blocks operators from minting liquidity against a pool that a
+    ///         front-runner pre-initialized at a hostile sqrtPriceX96.
+    ///         Covers ALL Base-supported fee tiers (100, 500, 3000, 10000).
     function _assertNoExistingPools(address token0, address token1) internal view {
         require(
-            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 3000) == address(0),
-            "CreateInitialPool: 0.3% pool already exists (possible front-run)"
+            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 100) == address(0),
+            "CreateInitialPool: 0.01% pool already exists (possible front-run)"
         );
         require(
             IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 500) == address(0),
             "CreateInitialPool: 0.05% pool already exists (possible front-run)"
         );
         require(
+            IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 3000) == address(0),
+            "CreateInitialPool: 0.3% pool already exists (possible front-run)"
+        );
+        require(
             IUniswapV3Factory(FACTORY_MAINNET).getPool(token0, token1, 10000) == address(0),
             "CreateInitialPool: 1% pool already exists (possible front-run)"
         );
+    }
+
+    /// @notice Red-team H14 / S5-F6 fix: pre-initialize a non-primary fee
+    ///         tier at the correct sqrtPriceX96 so that no attacker can
+    ///         plant a poison pool there. Verify slot0 matches after the
+    ///         call — if the pool was already initialized at a hostile
+    ///         price, the check reverts and the entire tx rolls back.
+    /// @dev No liquidity is minted into these tiers; only the primary
+    ///      FEE_TIER receives the LP position. Non-primary tiers exist
+    ///      solely to deny the attacker a hijackable slot.
+    function _claimFeeTier(
+        address token0,
+        address token1,
+        uint24 fee,
+        uint160 expectedSqrtPriceX96
+    ) internal {
+        address pool = INonfungiblePositionManager(POSITION_MANAGER_MAINNET).createAndInitializePoolIfNecessary(
+            token0, token1, fee, expectedSqrtPriceX96
+        );
+        (uint160 actual, , , , , , ) = IUniswapV3Pool(pool).slot0();
+        require(
+            actual == expectedSqrtPriceX96,
+            "CreateInitialPool: non-primary fee tier hijacked"
+        );
+        console.log("Fee tier claimed:", fee);
+        console.log("  pool:", pool);
     }
 
     /// @notice Sort tokens by address (Uniswap V3 requires token0 < token1)
