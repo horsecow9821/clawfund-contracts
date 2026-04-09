@@ -104,8 +104,18 @@ contract ManualPriceOracleTest is Test {
     }
 
     function test_setPriceSetter_works() public {
+        // Red-team H7 fix: setPriceSetter is now a two-step 48h-timelocked
+        // schedule/execute flow to prevent instant hijack.
         address newSetter = makeAddr("newSetter");
-        oracle.setPriceSetter(newSetter);
+        oracle.schedulePriceSetterChange(newSetter);
+
+        // Immediately executing must revert — timelock not elapsed.
+        vm.expectRevert();
+        oracle.executePriceSetterChange();
+
+        // Advance past the delay and execute.
+        vm.warp(block.timestamp + 48 hours + 1);
+        oracle.executePriceSetterChange();
 
         // Old setter should fail
         vm.prank(priceSetter);
@@ -120,7 +130,7 @@ contract ManualPriceOracleTest is Test {
     function test_setPriceSetter_revertsNonOwner() public {
         vm.prank(alice);
         vm.expectRevert(); // OwnableUnauthorizedAccount
-        oracle.setPriceSetter(alice);
+        oracle.schedulePriceSetterChange(alice);
     }
 
     function test_setPrice_revertsZeroPrice() public {
@@ -149,7 +159,7 @@ contract ManualPriceOracleTest is Test {
 
     function test_setPriceSetter_revertsZeroAddress() public {
         vm.expectRevert(IPriceOracle.InvalidPrice.selector);
-        oracle.setPriceSetter(address(0));
+        oracle.schedulePriceSetterChange(address(0));
     }
 
     function test_usdToOpc_revertsIfStale() public {
@@ -239,5 +249,121 @@ contract ManualPriceOracleTest is Test {
         ManualPriceOracleHarness harness = new ManualPriceOracleHarness(priceSetter, INITIAL_PRICE, MAX_STALENESS);
         uint256 deviation = harness.exposed_calculateDeviation(0, 1e18);
         assertEq(deviation, type(uint256).max);
+    }
+
+    // ================================================================
+    // Red-team H7 / S3-F7 regression
+    // ================================================================
+
+    /// @notice Halving was 50% under the old (asymmetric) formula; now
+    ///         100% under the symmetric-by-ratio formula and must be rejected.
+    function test_H7_halving_nowRejected() public {
+        uint256 halved = INITIAL_PRICE / 2;
+        vm.prank(priceSetter);
+        vm.expectRevert(ManualPriceOracle.ExceedsSingleDeviation.selector);
+        oracle.setPrice(halved);
+    }
+
+    /// @notice The max allowed downward single move is now ~33% (p → 2p/3),
+    ///         mirroring the max upward move (p → 1.5p). Going one wei
+    ///         further down must revert.
+    function test_H7_downwardSymmetricBound() public {
+        // 2/3 * INITIAL_PRICE = exact 50% symmetric-by-ratio deviation.
+        uint256 atBound = (INITIAL_PRICE * 2) / 3;
+        vm.prank(priceSetter);
+        oracle.setPrice(atBound);
+        assertEq(oracle.getPrice(), atBound);
+    }
+
+    function test_H7_downwardSymmetricBound_oneBelowReverts() public {
+        // Just below the 50% bound: 0.66 * INITIAL_PRICE → diff/min ~51.5%
+        uint256 belowBound = (INITIAL_PRICE * 66) / 100;
+        vm.prank(priceSetter);
+        vm.expectRevert(ManualPriceOracle.ExceedsSingleDeviation.selector);
+        oracle.setPrice(belowBound);
+    }
+
+    /// @notice Exponential downward crash over the weekly anchor period now
+    ///         fires the weekly cap (previously impossible because diff/old
+    ///         topped out at 100% < 200% regardless of magnitude).
+    function test_H7_exponentialDownwardCrash_weeklyCapFires() public {
+        // Step 1: 2/3 drop (right at single-update bound).
+        uint256 step1 = (INITIAL_PRICE * 2) / 3;
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(priceSetter);
+        oracle.setPrice(step1);
+
+        // Step 2: further 2/3 drop from step1 → 4/9 * initial.
+        uint256 step2 = (step1 * 2) / 3;
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(priceSetter);
+        oracle.setPrice(step2);
+
+        // Step 3: further 2/3 drop → 8/27 * initial.
+        uint256 step3 = (step2 * 2) / 3;
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(priceSetter);
+        // weeklyDev(anchor=INITIAL_PRICE, new=step3=INITIAL_PRICE*8/27):
+        //   diff = INITIAL_PRICE * 19/27, min = INITIAL_PRICE * 8/27
+        //   dev = 19/8 = 2.375 = 237.5% > 200% → REVERT
+        vm.expectRevert(ManualPriceOracle.ExceedsWeeklyDeviation.selector);
+        oracle.setPrice(step3);
+    }
+
+    /// @notice Full lifecycle of scheduled priceSetter rotation
+    function test_H7_priceSetterChange_scheduleExecute() public {
+        address newSetter = makeAddr("newSetter");
+
+        vm.expectEmit(true, false, false, true);
+        emit ManualPriceOracle.PriceSetterChangeScheduled(newSetter, block.timestamp + 48 hours);
+        oracle.schedulePriceSetterChange(newSetter);
+
+        assertEq(oracle.pendingPriceSetter(), newSetter);
+        assertEq(oracle.pendingPriceSetterReadyAt(), block.timestamp + 48 hours);
+
+        // Execute before delay — reverts.
+        vm.expectRevert();
+        oracle.executePriceSetterChange();
+
+        // At exact boundary (< readyAt) still reverts.
+        vm.warp(block.timestamp + 48 hours - 1);
+        vm.expectRevert();
+        oracle.executePriceSetterChange();
+
+        // Past boundary, execute succeeds.
+        vm.warp(block.timestamp + 2);
+        vm.expectEmit(true, true, false, true);
+        emit ManualPriceOracle.PriceSetterChanged(priceSetter, newSetter);
+        oracle.executePriceSetterChange();
+
+        assertEq(oracle.priceSetter(), newSetter);
+        assertEq(oracle.pendingPriceSetter(), address(0));
+        assertEq(oracle.pendingPriceSetterReadyAt(), 0);
+    }
+
+    /// @notice Cannot schedule a second rotation while one is pending
+    function test_H7_priceSetterChange_noOverlap() public {
+        oracle.schedulePriceSetterChange(makeAddr("s1"));
+        vm.expectRevert(ManualPriceOracle.PriceSetterChangeAlreadyScheduled.selector);
+        oracle.schedulePriceSetterChange(makeAddr("s2"));
+    }
+
+    /// @notice Cancel a pending rotation
+    function test_H7_priceSetterChange_cancel() public {
+        address newSetter = makeAddr("newSetter");
+        oracle.schedulePriceSetterChange(newSetter);
+
+        vm.expectEmit(true, false, false, true);
+        emit ManualPriceOracle.PriceSetterChangeCancelled(newSetter);
+        oracle.cancelPriceSetterChange();
+
+        assertEq(oracle.pendingPriceSetter(), address(0));
+        assertEq(oracle.pendingPriceSetterReadyAt(), 0);
+    }
+
+    /// @notice Execute without scheduling reverts
+    function test_H7_executePriceSetterChange_revertsIfNotScheduled() public {
+        vm.expectRevert(ManualPriceOracle.PriceSetterChangeNotScheduled.selector);
+        oracle.executePriceSetterChange();
     }
 }

@@ -7,20 +7,35 @@ import {Constants} from "../libraries/Constants.sol";
 
 /// @title ManualPriceOracle - Manual OPC/USD Price Oracle
 /// @notice Multisig-controlled price oracle with dual deviation guards
+/// @dev Red-team H7 / S3-F7 fix: priceSetter rotation is now 48h-timelocked
+///      with event coverage, and deviation is computed symmetrically so
+///      downward moves are bounded to the same 50% limit as upward moves
+///      (previously oldPrice-as-denominator allowed p→p/2 to pass while
+///      blocking p→2p).
 contract ManualPriceOracle is IPriceOracle, Ownable {
     // --- Errors ---
     error OnlyPriceSetter();
     error ExceedsSingleDeviation();
     error ExceedsWeeklyDeviation();
+    // Red-team H7: priceSetter rotation timelock
+    error PriceSetterChangeNotScheduled();
+    error PriceSetterChangeNotReady(uint256 readyAt, uint256 nowTs);
+    error PriceSetterChangeAlreadyScheduled();
 
     // --- Events ---
     // PriceUpdated is defined in IPriceOracle
+    // Red-team H7: priceSetter rotation lifecycle
+    event PriceSetterChangeScheduled(address indexed newSetter, uint256 readyAt);
+    event PriceSetterChangeCancelled(address indexed pendingSetter);
+    event PriceSetterChanged(address indexed oldSetter, address indexed newSetter);
 
     // --- Constants ---
     uint256 public constant MAX_DEVIATION = Constants.MAX_PRICE_DEVIATION;         // 5000 (50%)
     uint256 public constant MAX_WEEKLY_DEV = Constants.MAX_WEEKLY_DEVIATION;       // 20000 (200%)
     uint256 public constant ANCHOR_PERIOD = 7 days;
     uint256 public constant DEVIATION_DENOMINATOR = 10_000;
+    /// @notice 48h delay between scheduling and executing a priceSetter rotation.
+    uint256 public constant PRICE_SETTER_DELAY = 48 hours;
 
     // --- Immutable ---
     uint256 public immutable maxStaleness;
@@ -31,6 +46,9 @@ contract ManualPriceOracle is IPriceOracle, Ownable {
     uint256 private _lastUpdated;
     uint256 public anchorPrice;
     uint256 public anchorTimestamp;
+    // Red-team H7: pending priceSetter rotation
+    address public pendingPriceSetter;
+    uint256 public pendingPriceSetterReadyAt;
 
     // ============================================================
     // Constructor
@@ -84,11 +102,41 @@ contract ManualPriceOracle is IPriceOracle, Ownable {
     // External — owner
     // ============================================================
 
-    /// @notice Replace the price setter address
+    /// @notice Schedule a priceSetter rotation (48h delay + events)
+    /// @dev Red-team H7 / S3-F7 fix: previously setPriceSetter was instant
+    ///      and event-less, enabling silent hijack of price control. Now a
+    ///      two-step schedule/execute pattern mirrors the Treasury signer
+    ///      management and UUPS upgrade flows.
     /// @param newSetter New authorized price setter (should be multisig)
-    function setPriceSetter(address newSetter) external onlyOwner {
+    function schedulePriceSetterChange(address newSetter) external onlyOwner {
         if (newSetter == address(0)) revert InvalidPrice();
-        priceSetter = newSetter;
+        if (pendingPriceSetter != address(0)) revert PriceSetterChangeAlreadyScheduled();
+        pendingPriceSetter = newSetter;
+        pendingPriceSetterReadyAt = block.timestamp + PRICE_SETTER_DELAY;
+        emit PriceSetterChangeScheduled(newSetter, pendingPriceSetterReadyAt);
+    }
+
+    /// @notice Execute a previously scheduled priceSetter rotation
+    function executePriceSetterChange() external onlyOwner {
+        address pending = pendingPriceSetter;
+        if (pending == address(0)) revert PriceSetterChangeNotScheduled();
+        if (block.timestamp < pendingPriceSetterReadyAt) {
+            revert PriceSetterChangeNotReady(pendingPriceSetterReadyAt, block.timestamp);
+        }
+        address oldSetter = priceSetter;
+        priceSetter = pending;
+        pendingPriceSetter = address(0);
+        pendingPriceSetterReadyAt = 0;
+        emit PriceSetterChanged(oldSetter, pending);
+    }
+
+    /// @notice Cancel a pending priceSetter rotation
+    function cancelPriceSetterChange() external onlyOwner {
+        address pending = pendingPriceSetter;
+        if (pending == address(0)) revert PriceSetterChangeNotScheduled();
+        pendingPriceSetter = address(0);
+        pendingPriceSetterReadyAt = 0;
+        emit PriceSetterChangeCancelled(pending);
     }
 
     // ============================================================
@@ -132,10 +180,29 @@ contract ManualPriceOracle is IPriceOracle, Ownable {
         return currentPrice;
     }
 
-    /// @dev Calculate percentage deviation between two prices in basis points
+    /// @dev Calculate percentage deviation between two prices in basis points.
+    /// @notice Red-team H7 / S3-F7 fix: symmetric-by-ratio denominator.
+    ///      Previously `diff / oldPrice` asymmetrically bounded downward
+    ///      moves at 100% regardless of magnitude — a p→p/4 crash computed
+    ///      deviation = 75% which passed the 200% weekly cap, making the
+    ///      cap meaningless for downward collapses.
+    ///
+    ///      The fix uses `min(old, new)` as the denominator, which bounds
+    ///      both directions by the same *ratio*:
+    ///        - upward:   (new - old) / old (unchanged: p→1.5p = 50%)
+    ///        - downward: (old - new) / new (symmetric: p→0.667p = 50%)
+    ///
+    ///      Under the fix:
+    ///        - p→p/2 = (p/2)/(p/2) = 100% → exceeds 50% single cap, REVERTS
+    ///        - p→p/4 anchor drift = (3p/4)/(p/4) = 300% → exceeds 200%
+    ///          weekly cap, REVERTS
+    ///
+    ///      Max-denominator was considered but would cap deviation at 100%
+    ///      in all cases, making the 200% weekly threshold unreachable.
     function _calculateDeviation(uint256 oldPrice, uint256 newPrice) internal pure returns (uint256) {
-        if (oldPrice == 0) return type(uint256).max;
+        if (oldPrice == 0 || newPrice == 0) return type(uint256).max;
         uint256 diff = newPrice > oldPrice ? newPrice - oldPrice : oldPrice - newPrice;
-        return (diff * DEVIATION_DENOMINATOR) / oldPrice;
+        uint256 denom = newPrice > oldPrice ? oldPrice : newPrice; // min(old, new)
+        return (diff * DEVIATION_DENOMINATOR) / denom;
     }
 }

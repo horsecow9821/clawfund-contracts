@@ -72,9 +72,12 @@ contract ManualPriceOracleFuzzTest is Test {
         assertEq(oracle.anchorPrice(), secondPrice);
     }
 
+    /// @dev Mirrors ManualPriceOracle._calculateDeviation (red-team H7 fix:
+    ///      min(old, new) as denominator for symmetric-by-ratio bounds).
     function _calcDeviation(uint256 oldP, uint256 newP) internal pure returns (uint256) {
-        if (oldP == 0) return type(uint256).max;
+        if (oldP == 0 || newP == 0) return type(uint256).max;
         uint256 diff = newP > oldP ? newP - oldP : oldP - newP;
-        return (diff * DEVIATION_DENOM) / oldP;
+        uint256 denom = newP > oldP ? oldP : newP;
+        return (diff * DEVIATION_DENOM) / denom;
     }
 }
