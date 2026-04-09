@@ -22,8 +22,13 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     uint256 public totalBurned;
     IBurnManager.BurnTier[5] private _tiers;
 
+    /// @notice Authorized fee-router contract (e.g. M3 FeeRouter). Zero until set.
+    /// @dev Red-team S1-F1 fix: burnFee now requires msg.sender == from OR msg.sender == feeRouter.
+    address public feeRouter;
+
     // --- Gap for upgrades ---
-    uint256[50] private _gap;
+    // Reduced from [50] to [49] after adding `feeRouter` storage slot (red-team Round 1 C1 fix).
+    uint256[49] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -52,8 +57,12 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     /// @param from The address whose tokens will be burned
     /// @param feeAmount The total fee amount to process
     /// @return remaining The amount remaining after burn
+    /// @dev Access control (red-team S1-F1 fix): only `from` itself, or an authorized
+    ///      fee-router, may trigger a burn on behalf of `from`. This prevents an
+    ///      arbitrary attacker from torching any approver's tokens via BurnManager.
     function burnFee(address from, uint256 feeAmount) external returns (uint256 remaining) {
         if (feeAmount == 0) revert ZeroAmount();
+        if (msg.sender != from && msg.sender != feeRouter) revert NotAuthorized();
 
         uint256 rate = getCurrentBurnRate();
         uint256 burnAmount = (feeAmount * rate) / RATE_DENOMINATOR;
@@ -128,6 +137,17 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
         if (_governance == address(0)) revert ZeroAddress();
         governance = _governance;
         emit GovernanceSet(_governance);
+    }
+
+    /// @notice Set authorized fee-router contract (owner only, one-time setter).
+    /// @param _feeRouter The FeeRouter contract address (e.g. M3 FeeRouter)
+    /// @dev Red-team S1-F1 fix: once set, this router may invoke `burnFee(from, ...)`
+    ///      on behalf of any `from`. Until set, only self-burns are possible.
+    function setFeeRouter(address _feeRouter) external onlyOwner {
+        if (_feeRouter == address(0)) revert ZeroAddress();
+        if (feeRouter != address(0)) revert FeeRouterAlreadySet();
+        feeRouter = _feeRouter;
+        emit FeeRouterSet(_feeRouter);
     }
 
     /// @notice UUPS upgrade authorization

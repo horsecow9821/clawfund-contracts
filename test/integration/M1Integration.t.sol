@@ -249,6 +249,8 @@ contract M1Integration is Test {
         uint256 expectedBurn = (feeAmount * burnRate) / 10_000;
         uint256 expectedRemaining = feeAmount - expectedBurn;
 
+        // Red-team S1-F1 fix: burnFee caller must be `from` itself (or authorized feeRouter).
+        vm.prank(alice);
         uint256 remaining = burnManager.burnFee(alice, feeAmount);
         assertEq(remaining, expectedRemaining, "Remaining after burn should match");
 

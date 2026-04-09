@@ -65,6 +65,8 @@ contract BurnManagerFuzzTest is Test {
         uint256 expectedBurnAmount = (feeAmount * rate) / burnManager.RATE_DENOMINATOR();
         uint256 expectedRemaining = feeAmount - expectedBurnAmount;
 
+        // Red-team S1-F1 fix: caller must be `from` itself (or authorized feeRouter).
+        vm.prank(alice);
         uint256 remaining = burnManager.burnFee(alice, feeAmount);
 
         assertEq(remaining, expectedRemaining);
@@ -82,6 +84,8 @@ contract BurnManagerFuzzTest is Test {
         uint256 rate = burnManager.getCurrentBurnRate();
         uint256 burnedAmount = (feeAmount * rate) / burnManager.RATE_DENOMINATOR();
 
+        // Red-team S1-F1 fix: caller must be `from` itself (or authorized feeRouter).
+        vm.prank(alice);
         uint256 remaining = burnManager.burnFee(alice, feeAmount);
 
         // burned + remaining must always equal feeAmount exactly

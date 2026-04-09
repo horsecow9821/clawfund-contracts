@@ -10,13 +10,16 @@ interface IBurnManager {
     event FeeBurned(address indexed from, uint256 feeAmount, uint256 burnAmount, uint256 burnRate);
     event ThresholdsUpdated(uint256[5] thresholds, uint256[5] rates, address indexed updater);
     event GovernanceSet(address indexed governance);
+    event FeeRouterSet(address indexed feeRouter);
 
     // ============ Errors ============
     error NotGovernance();
+    error NotAuthorized();
     error ZeroAmount();
     error InvalidThresholds();
     error InvalidRates();
     error ZeroAddress();
+    error FeeRouterAlreadySet();
 
     // ============ Structs ============
     struct BurnTier {
@@ -29,6 +32,7 @@ interface IBurnManager {
     function MIN_BURN_RATE() external view returns (uint256);
     function token() external view returns (IOPCToken);
     function governance() external view returns (address);
+    function feeRouter() external view returns (address);
     function totalBurned() external view returns (uint256);
     function getTiers() external view returns (BurnTier[5] memory);
     function getCurrentBurnRate() external view returns (uint256);
@@ -37,6 +41,7 @@ interface IBurnManager {
     function burnFee(address from, uint256 feeAmount) external returns (uint256 remaining);
     function updateThresholds(uint256[5] calldata thresholds, uint256[5] calldata rates) external;
     function setGovernance(address _governance) external;
+    function setFeeRouter(address _feeRouter) external;
 
     // ============ UUPS ============
     function initialize(address _token) external;

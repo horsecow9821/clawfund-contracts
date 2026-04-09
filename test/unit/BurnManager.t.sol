@@ -77,6 +77,8 @@ contract BurnManagerTest is Test {
         vm.prank(alice);
         token.approve(address(burnManager), feeAmount);
 
+        // Red-team S1-F1 fix: caller must be `from` or an authorized feeRouter.
+        vm.prank(alice);
         uint256 remaining = burnManager.burnFee(alice, feeAmount);
 
         assertEq(remaining, expectedRemaining);
@@ -93,12 +95,74 @@ contract BurnManagerTest is Test {
 
         vm.expectEmit(true, true, true, true);
         emit IBurnManager.FeeBurned(alice, feeAmount, burnAmount, 1000);
+        vm.prank(alice);
         burnManager.burnFee(alice, feeAmount);
     }
 
     function test_burnFee_revertsZeroAmount() public {
         vm.expectRevert(IBurnManager.ZeroAmount.selector);
+        vm.prank(alice);
         burnManager.burnFee(alice, 0);
+    }
+
+    // --- Red-team S1-F1 regression tests ---
+
+    function test_burnFee_revertsIfCallerNotFromOrRouter() public {
+        // Alice approves BurnManager, then a third party tries to trigger her burn.
+        uint256 feeAmount = 1000 * 1e18;
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        address attacker = makeAddr("attacker");
+        vm.prank(attacker);
+        vm.expectRevert(IBurnManager.NotAuthorized.selector);
+        burnManager.burnFee(alice, feeAmount);
+    }
+
+    function test_burnFee_succeedsFromSelfCall() public {
+        // Alice self-burn path (fee payer invokes burnFee on herself).
+        uint256 feeAmount = 500 * 1e18;
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        vm.prank(alice);
+        uint256 remaining = burnManager.burnFee(alice, feeAmount);
+        assertEq(remaining, feeAmount - (feeAmount * 1000 / 10_000));
+    }
+
+    function test_burnFee_succeedsFromFeeRouter() public {
+        // Owner designates a fee-router; the router may burn on behalf of others.
+        address router = makeAddr("router");
+        burnManager.setFeeRouter(router);
+        assertEq(burnManager.feeRouter(), router);
+
+        uint256 feeAmount = 2000 * 1e18;
+        vm.prank(alice);
+        token.approve(address(burnManager), feeAmount);
+
+        vm.prank(router);
+        uint256 remaining = burnManager.burnFee(alice, feeAmount);
+        assertEq(remaining, feeAmount - (feeAmount * 1000 / 10_000));
+    }
+
+    function test_setFeeRouter_onlyOwner() public {
+        address router = makeAddr("router");
+        vm.prank(alice);
+        vm.expectRevert();
+        burnManager.setFeeRouter(router);
+    }
+
+    function test_setFeeRouter_oneTime() public {
+        address router1 = makeAddr("router1");
+        address router2 = makeAddr("router2");
+        burnManager.setFeeRouter(router1);
+        vm.expectRevert(IBurnManager.FeeRouterAlreadySet.selector);
+        burnManager.setFeeRouter(router2);
+    }
+
+    function test_setFeeRouter_rejectsZero() public {
+        vm.expectRevert(IBurnManager.ZeroAddress.selector);
+        burnManager.setFeeRouter(address(0));
     }
 
     // === Governance Tests ===
@@ -165,6 +229,7 @@ contract BurnManagerTest is Test {
         vm.prank(alice);
         token.approve(address(burnManager), feeAmount);
 
+        vm.prank(alice);
         uint256 remaining = burnManager.burnFee(alice, feeAmount);
 
         // burnAmount = 0, so remaining = feeAmount
@@ -211,6 +276,7 @@ contract BurnManagerTest is Test {
 
         vm.expectEmit(true, true, true, true);
         emit IBurnManager.FeeBurned(alice, feeAmount, 0, Constants.BURN_RATE_TIER_4);
+        vm.prank(alice);
         burnManager.burnFee(alice, feeAmount);
     }
 

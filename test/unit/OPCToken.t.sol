@@ -276,7 +276,11 @@ contract OPCTokenTest is Test {
         assertEq(token.balanceOf(bob), bobBefore + amount);
     }
 
-    function test_transfer_allowedToDeadAddressWithLocks() public {
+    function test_transfer_revertsToDeadAddressIfLocked() public {
+        // Red-team S1-F2 fix: burning locked tokens must revert.
+        // Previously the BURN_ADDRESS exemption allowed locked tokens to be
+        // destroyed via burn(), leaving the victim's wallet bricked because
+        // _totalLocked remained > balanceOf for the rest of the lock period.
         _distribute();
         token.setAirdropVesting(airdropVesting);
 
@@ -285,10 +289,45 @@ contract OPCTokenTest is Test {
         vm.prank(airdropVesting);
         token.lock(alice, aliceBalance, block.timestamp + 365 days);
 
-        // Burning (sending to dead address) should still work even with all tokens locked
-        // The lock restriction only applies to regular transfers, not burns
+        // Burning any amount must now revert because all tokens are locked.
         vm.prank(alice);
+        vm.expectRevert(IOPCToken.InsufficientUnlockedBalance.selector);
         token.burn(100 * 1e18);
+    }
+
+    function test_burn_succeedsOnUnlockedPortion() public {
+        // Lock only part of the balance; user can still burn the unlocked portion.
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+
+        uint256 aliceBalance = token.balanceOf(alice);
+        uint256 lockedAmount = aliceBalance / 2;
+        vm.prank(airdropVesting);
+        token.lock(alice, lockedAmount, block.timestamp + 365 days);
+
+        uint256 burnAmount = 1000 * 1e18;
+        // Precondition: burnAmount <= aliceBalance - lockedAmount
+        require(burnAmount <= aliceBalance - lockedAmount, "test setup");
+        vm.prank(alice);
+        token.burn(burnAmount);
+    }
+
+    function test_burnFrom_revertsOnLockedTokens() public {
+        // Red-team S1-F2 end-to-end: direct burnFrom must also respect the lock
+        // so that the permissionless-burnFee path cannot brick a victim's wallet.
+        _distribute();
+        token.setAirdropVesting(airdropVesting);
+        token.setBurnManager(burnManager);
+
+        uint256 aliceBalance = token.balanceOf(alice);
+        vm.prank(airdropVesting);
+        token.lock(alice, aliceBalance, block.timestamp + 365 days);
+
+        vm.prank(alice);
+        token.approve(burnManager, 100 * 1e18);
+        vm.prank(burnManager);
+        vm.expectRevert(IOPCToken.InsufficientUnlockedBalance.selector);
+        token.burnFrom(alice, 100 * 1e18);
     }
 
     // === View Functions ===

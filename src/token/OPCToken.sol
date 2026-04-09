@@ -177,21 +177,28 @@ contract OPCToken is ERC20, IOPCToken {
     // --- Transfer restriction hook ---
 
     /// @notice Override of ERC20._update to enforce lock and airdrop vesting restrictions.
-    /// @dev Skips checks for minting (from==0) and burning (to==BURN_ADDRESS).
+    /// @dev Lock check applies to ALL transfers including to BURN_ADDRESS (red-team S1-F2 fix).
+    ///      Airdrop vesting check still skips BURN_ADDRESS so users can pay legitimate burn fees.
     /// @param from The sender address
     /// @param to The recipient address
     /// @param value The transfer amount
     function _update(address from, address to, uint256 value) internal override {
-        if (from != address(0) && to != address(0) && to != Constants.BURN_ADDRESS) {
-            // Check locked balance
+        if (from != address(0) && to != address(0)) {
+            // Check locked balance — applies to ALL transfers including burns.
+            // Red-team S1-F2: previously skipped for BURN_ADDRESS, allowing locked
+            // tokens to be destroyed via burnFrom, which then bricked the victim's
+            // wallet due to stale _totalLocked accounting.
             uint256 locked = _totalLocked[from];
             if (locked > 0) {
                 uint256 available = balanceOf(from) - locked;
                 if (value > available) revert InsufficientUnlockedBalance();
             }
 
-            // Check airdrop vesting restrictions (propagate errors, do not catch)
-            if (_airdropVesting != address(0)) {
+            // Check airdrop vesting restrictions — skip only for actual burns to dead.
+            // A user must still be able to voluntarily pay fees that route through
+            // burn address; the lock check above already prevents burning genuinely
+            // locked/vested tokens.
+            if (to != Constants.BURN_ADDRESS && _airdropVesting != address(0)) {
                 bool allowed = IAirdropVesting(_airdropVesting).checkTransfer(from, value);
                 if (!allowed) revert TransferRestricted();
             }
