@@ -166,6 +166,11 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     }
 
     /// @notice Execute a spending proposal after all conditions are met
+    /// @dev Red-team S3-F5 (H5) fix: re-validate every stored signature against
+    ///      the CURRENT signer set. A signature from a signer who has since been
+    ///      removed (e.g. compromised key rotation) must not count toward the
+    ///      threshold. Prior to this fix, a stale signature could tip a pending
+    ///      proposal over the threshold even after the signer was kicked.
     /// @param proposalId The ID of the proposal to execute
     function executeSpending(uint256 proposalId) external {
         SpendingProposal storage proposal = _proposals[proposalId];
@@ -174,8 +179,16 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         if (proposal.status == ProposalStatus.Executed) revert ProposalAlreadyExecuted();
         if (proposal.status == ProposalStatus.Cancelled) revert ProposalCancelled();
 
-        // Check signatures
-        uint256 sigCount = proposal.signatures.length;
+        // Check signatures — only count signers still in the active signer set.
+        address[] storage sigs = proposal.signatures;
+        uint256 sigCount;
+        uint256 sigLen = sigs.length;
+        for (uint256 i; i < sigLen;) {
+            if (_signerSet[sigs[i]]) {
+                unchecked { ++sigCount; }
+            }
+            unchecked { ++i; }
+        }
         if (sigCount < threshold) revert NotEnoughSignatures(threshold, sigCount);
 
         // Check timelock

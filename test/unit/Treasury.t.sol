@@ -342,6 +342,67 @@ contract TreasuryTest is Test {
         assertEq(treasury.currentYearSpent(), amount1 + amount2);
     }
 
+    // --- Red-team S3-F5 / H5 regression: stale signatures ---
+
+    /// @notice A signature from a signer who has since been removed must not
+    ///         count toward the threshold at execution time.
+    /// @dev Before the H5 fix, executeSpending only checked
+    ///      proposal.signatures.length >= threshold. A compromised signer who
+    ///      signed a pending proposal and was later removed could still tip
+    ///      the proposal over the threshold because the signature array was
+    ///      frozen at proposal time.
+    function test_executeSpending_rejectsStaleSignersAfterRemoval() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        // signer1 proposes, signer2 signs -> 2 signatures, threshold met.
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        // Concurrently schedule removal of signer2 via the 48h signer-change timelock.
+        treasury.proposeRemoveSigner(signer2);
+
+        // Advance past both the signer-change delay and the proposal timelock.
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer2);
+
+        // Sanity: the signer set no longer includes signer2; signer1 alone is valid.
+        assertFalse(treasury.isSigner(signer2));
+        assertTrue(treasury.isSigner(signer1));
+        assertTrue(treasury.isSigner(signer3));
+
+        // Stored proposal signatures are still [signer1, signer2], length 2.
+        // Under the H5 fix, execute() re-validates each entry; only signer1
+        // counts, so we fall below the threshold of 2.
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.NotEnoughSignatures.selector, 2, 1));
+        treasury.executeSpending(proposalId);
+    }
+
+    /// @notice After stale signatures are rejected, signer3 can sign to
+    ///         revive the proposal — demonstrates the fix is recoverable.
+    function test_executeSpending_recoversAfterStaleSignerRemoved() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Grant");
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        treasury.proposeRemoveSigner(signer2);
+        vm.warp(block.timestamp + SIG_DELAY + 1);
+        treasury.executeRemoveSigner(signer2);
+
+        // signer3 adds a fresh valid signature.
+        vm.prank(signer3);
+        treasury.signProposal(proposalId);
+
+        // Now re-validated count is 2 (signer1 + signer3) >= threshold 2.
+        treasury.executeSpending(proposalId);
+        assertEq(token.balanceOf(alice), amount);
+    }
+
     // ============ cancelSpending Tests ============
 
     function test_cancelSpending_cancelsProposal() public {
