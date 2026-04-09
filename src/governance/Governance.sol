@@ -5,22 +5,27 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
-import {ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol";
-import {ERC2771ContextUpgradeable} from "@openzeppelin/contracts-upgradeable/metatx/ERC2771ContextUpgradeable.sol";
 import {IGovernance} from "../interfaces/IGovernance.sol";
 import {IAirdropVesting} from "../interfaces/IAirdropVesting.sol";
 import {Constants} from "../libraries/Constants.sol";
 
 /// @title Governance - Collective Intelligence Voting Platform (UUPS Upgradeable)
 /// @notice Two-round commit-reveal voting for asset screening and action decisions,
-///         plus general governance proposals. Supports ERC-2771 meta-transactions
-///         (Coinbase Paymaster zero-gas voting) and emergency pause (3/5 maintainer multisig).
+///         plus general governance proposals. Emergency pause (3/5 maintainer multisig).
+/// @dev Red-team S4-F2 fix: ERC-2771 trusted-forwarder support has been REMOVED.
+///      Previously, Governance inherited ERC2771ContextUpgradeable and routed
+///      OwnableUpgradeable._checkOwner through _msgSender(), which meant a
+///      malicious/compromised trusted forwarder could append owner() to the
+///      calldata and impersonate the owner on any onlyOwner admin path.
+///      Because Option C (2026-04-08) chose Agent-pays-own-gas instead of a
+///      sponsored Paymaster, ERC-2771 is no longer needed for M2. If Paymaster
+///      support is re-introduced in the future, it MUST be refactored via
+///      ERC-4337 or a separate relayer contract, NOT by re-adding ERC-2771 here.
 contract Governance is
     Initializable,
     UUPSUpgradeable,
     OwnableUpgradeable,
     PausableUpgradeable,
-    ERC2771ContextUpgradeable,
     IGovernance
 {
     // ============ Constants ============
@@ -120,8 +125,9 @@ contract Governance is
     // ============ Constructor ============
 
     /// @custom:oz-upgrades-unsafe-allow constructor
-    /// @param _trustedForwarder ERC-2771 trusted forwarder address (immutable)
-    constructor(address _trustedForwarder) ERC2771ContextUpgradeable(_trustedForwarder) {
+    /// @dev Red-team S4-F2 fix: removed trustedForwarder constructor param. Governance
+    ///      no longer participates in ERC-2771 meta-tx forwarding.
+    constructor() {
         _disableInitializers();
     }
 
@@ -1243,33 +1249,9 @@ contract Governance is
         _pendingUpgradeTarget = address(0); // Clear after use
     }
 
-    /// @dev Override _msgSender to resolve ERC2771 vs Context ambiguity
-    function _msgSender()
-        internal
-        view
-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
-        returns (address)
-    {
-        return ERC2771ContextUpgradeable._msgSender();
-    }
-
-    /// @dev Override _msgData to resolve ERC2771 vs Context ambiguity
-    function _msgData()
-        internal
-        view
-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
-        returns (bytes calldata)
-    {
-        return ERC2771ContextUpgradeable._msgData();
-    }
-
-    /// @dev Override _contextSuffixLength to resolve ERC2771 vs Context ambiguity
-    function _contextSuffixLength()
-        internal
-        view
-        override(ContextUpgradeable, ERC2771ContextUpgradeable)
-        returns (uint256)
-    {
-        return ERC2771ContextUpgradeable._contextSuffixLength();
-    }
+    // --- Red-team S4-F2 fix: _msgSender / _msgData / _contextSuffixLength overrides removed ---
+    // The default ContextUpgradeable implementations (inherited via OwnableUpgradeable)
+    // now take effect. They return msg.sender directly and do NOT participate in
+    // ERC-2771 calldata suffix extraction, so onlyOwner checks can no longer be
+    // impersonated by any trusted forwarder.
 }

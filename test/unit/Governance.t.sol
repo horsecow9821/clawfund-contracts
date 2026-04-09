@@ -34,8 +34,8 @@ contract GovernanceTest is Test {
         nonOwner = makeAddr("nonOwner");
 
         // Deploy Governance via UUPS proxy
-        // ERC2771ContextUpgradeable takes trustedForwarder in constructor (immutable)
-        Governance impl = new Governance(trustedForwarder);
+        // Red-team S4-F2 fix: Governance no longer accepts trustedForwarder.
+        Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
             (owner, airdropVesting, fundIsolation, maintainerMultisig)
@@ -318,13 +318,39 @@ contract GovernanceTest is Test {
         governance.setMaintainerMultisig(address(0));
     }
 
+    // ============ Red-team S4-F2 regression ============
+
+    /// @notice Any random address calling an onlyOwner admin path must revert.
+    /// @dev Previously, ERC-2771 allowed a compromised trusted forwarder to append
+    ///      owner() to calldata and impersonate the owner. After removing ERC-2771,
+    ///      onlyOwner now uses msg.sender directly (via the default ContextUpgradeable).
+    function test_onlyOwnerGuards_useRawMsgSender_afterErc2771Removal() public {
+        address attacker = makeAddr("attacker");
+
+        vm.prank(attacker);
+        vm.expectRevert();
+        governance.setMaintainerMultisig(attacker);
+
+        vm.prank(attacker);
+        vm.expectRevert();
+        governance.setIdentityGateway(attacker);
+
+        vm.prank(attacker);
+        vm.expectRevert();
+        governance.setAirdropVesting(attacker);
+
+        vm.prank(attacker);
+        vm.expectRevert();
+        governance.setFundIsolation(attacker);
+    }
+
     // ============ UUPS Tests ============
 
     function test_authorizeUpgrade_succeeds_viaProposalWith14DayTimelock() public {
         address[] memory agents = _setupProposalAgents(50, 90000);
 
         // Deploy a new implementation to upgrade to
-        GovernanceV2Mock newImpl = new GovernanceV2Mock(trustedForwarder);
+        GovernanceV2Mock newImpl = new GovernanceV2Mock();
 
         // Create ContractUpgrade proposal targeting self with upgradeToAndCall
         bytes memory callData = abi.encodeWithSelector(
@@ -385,7 +411,7 @@ contract GovernanceTest is Test {
     }
 
     function test_authorizeUpgrade_reverts_directOwnerCall() public {
-        Governance newImpl = new Governance(trustedForwarder);
+        Governance newImpl = new Governance();
 
         // Owner directly calls upgradeToAndCall — should revert UnauthorizedUpgrade
         vm.expectRevert(IGovernance.UnauthorizedUpgrade.selector);
@@ -398,7 +424,7 @@ contract GovernanceTest is Test {
     }
 
     function test_authorizeUpgrade_reverts_upgradeTo_directCall() public {
-        Governance newImpl = new Governance(trustedForwarder);
+        Governance newImpl = new Governance();
 
         // Direct upgradeTo (selector 0x3659cfe6) should also revert
         vm.expectRevert(IGovernance.UnauthorizedUpgrade.selector);
@@ -3118,7 +3144,7 @@ contract GovernanceTest is Test {
 
 /// @dev Minimal V2 mock for testing upgrade path
 contract GovernanceV2Mock is Governance {
-    constructor(address _trustedForwarder) Governance(_trustedForwarder) {}
+    constructor() Governance() {}
 
     function version() external pure returns (uint256) {
         return 2;

@@ -39,8 +39,8 @@ contract IdentityGatewayTest is Test {
         nonOwner = makeAddr("nonOwner");
         nonVerifier = makeAddr("nonVerifier");
 
-        // Deploy Governance via UUPS proxy
-        Governance impl = new Governance(trustedForwarder);
+        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix)
+        Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
             (governanceOwner, airdropVesting, fundIsolation, maintainerMultisig)

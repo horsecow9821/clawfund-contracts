@@ -26,8 +26,8 @@ contract GovernanceFuzzTest is Test {
         fundIsolation = makeAddr("fundIsolation");
         maintainerMultisig = makeAddr("maintainerMultisig");
 
-        // Deploy Governance via UUPS proxy
-        Governance impl = new Governance(trustedForwarder);
+        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix)
+        Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
             (owner, airdropVesting, fundIsolation, maintainerMultisig)

@@ -167,9 +167,9 @@ contract M2Integration is Test {
         // STEP 3: Deploy M2 contracts
         // =====================================================
 
-        // Deploy Governance (UUPS proxy)
+        // Deploy Governance (UUPS proxy) (no trustedForwarder after C7 fix)
         {
-            Governance govImpl = new Governance(trustedForwarder);
+            Governance govImpl = new Governance();
             bytes memory initData = abi.encodeCall(
                 Governance.initialize,
                 (deployer, address(airdropVesting), address(fundIsolation), maintainerMultisig)
