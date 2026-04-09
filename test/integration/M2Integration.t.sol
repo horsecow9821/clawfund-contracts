@@ -167,12 +167,20 @@ contract M2Integration is Test {
         // STEP 3: Deploy M2 contracts
         // =====================================================
 
-        // Deploy Governance (UUPS proxy) (no trustedForwarder after C7 fix)
+        // Deploy Governance (UUPS proxy) (no trustedForwarder after C7 fix;
+        // H15: real burnManager + treasury from M1 are added to whitelist)
         {
             Governance govImpl = new Governance();
             bytes memory initData = abi.encodeCall(
                 Governance.initialize,
-                (deployer, address(airdropVesting), address(fundIsolation), maintainerMultisig)
+                (
+                    deployer,
+                    address(airdropVesting),
+                    address(fundIsolation),
+                    maintainerMultisig,
+                    address(burnManager),
+                    address(treasury)
+                )
             );
             ERC1967Proxy proxy = new ERC1967Proxy(address(govImpl), initData);
             governance = Governance(address(proxy));
@@ -190,11 +198,10 @@ contract M2Integration is Test {
         burnManager.setGovernance(address(governance));
         fundIsolation.setGovernance(address(governance));
 
-        // Add BurnManager to governance proposal target whitelist
-        // addProposalTarget requires msg.sender == address(governance) (OnlySelf),
-        // so we prank as the governance contract itself
-        vm.prank(address(governance));
-        governance.addProposalTarget(address(burnManager));
+        // NOTE: BurnManager + Treasury are already whitelisted as proposal targets
+        // by Governance.initialize() per red-team H15 / S5-F7 fix — no explicit
+        // addProposalTarget call is required here (doing so would revert with
+        // TargetAlreadyWhitelisted).
 
         // =====================================================
         // STEP 5: Create 50 agent addresses
@@ -263,7 +270,8 @@ contract M2Integration is Test {
             else if (i < 45) asset = assetNames[1];
             else asset = assetNames[2];
 
-            bytes32 commitHash = keccak256(abi.encodePacked(asset, salt));
+            // H9 fix: commit hash includes voter address
+            bytes32 commitHash = keccak256(abi.encodePacked(agents[i], asset, salt));
             vm.prank(agents[i]);
             governance.commitScreening(roundId, commitHash);
         }
@@ -291,8 +299,9 @@ contract M2Integration is Test {
         bytes32 assetHash = keccak256(bytes(asset));
         for (uint256 i = 0; i < NUM_AGENTS; i++) {
             bytes32 salt = keccak256(abi.encodePacked("action_salt", i));
+            // H9 fix: commit hash includes voter address
             bytes32 commitHash = keccak256(
-                abi.encodePacked(asset, IGovernance.ActionChoice.Buy, uint256(5000), salt)
+                abi.encodePacked(agents[i], asset, IGovernance.ActionChoice.Buy, uint256(5000), salt)
             );
             vm.prank(agents[i]);
             governance.commitAction(roundId, assetHash, commitHash);
@@ -352,7 +361,8 @@ contract M2Integration is Test {
         bytes32[] memory salts = new bytes32[](NUM_AGENTS);
         for (uint256 i = 0; i < NUM_AGENTS; i++) {
             salts[i] = keccak256(abi.encodePacked("proposal_salt", proposalId, i));
-            bytes32 commitHash = keccak256(abi.encodePacked(true, salts[i]));
+            // H9 fix: commit hash includes voter address
+            bytes32 commitHash = keccak256(abi.encodePacked(agents[i], true, salts[i]));
             vm.prank(agents[i]);
             governance.commitProposalVote(proposalId, commitHash);
         }
@@ -694,7 +704,8 @@ contract M2Integration is Test {
     ) internal {
         for (uint256 i = startIdx; i < endIdx; i++) {
             salts[i] = keccak256(abi.encodePacked("pause_salt", i));
-            bytes32 commitHash = keccak256(abi.encodePacked(asset, salts[i]));
+            // H9 fix: commit hash includes voter address
+            bytes32 commitHash = keccak256(abi.encodePacked(agents[i], asset, salts[i]));
             vm.prank(agents[i]);
             governance.commitScreening(roundId, commitHash);
         }
@@ -724,8 +735,9 @@ contract M2Integration is Test {
 
         for (uint256 i = 0; i < NUM_AGENTS; i++) {
             actionSalts[i] = keccak256(abi.encodePacked("pause_action_salt", i));
+            // H9 fix: commit hash includes voter address
             bytes32 commitHash = keccak256(
-                abi.encodePacked(asset, IGovernance.ActionChoice.Buy, uint256(5000), actionSalts[i])
+                abi.encodePacked(agents[i], asset, IGovernance.ActionChoice.Buy, uint256(5000), actionSalts[i])
             );
             vm.prank(agents[i]);
             governance.commitAction(roundId, assetHash, commitHash);
@@ -768,7 +780,8 @@ contract M2Integration is Test {
         // Verify: commitScreening reverts during pause
         {
             bytes32 testSalt = keccak256(abi.encodePacked("pause_salt", uint256(25)));
-            bytes32 testCommit = keccak256(abi.encodePacked(asset1, testSalt));
+            // H9 fix: commit hash includes voter address
+            bytes32 testCommit = keccak256(abi.encodePacked(agents[25], asset1, testSalt));
             vm.prank(agents[25]);
             vm.expectRevert(); // EnforcedPause
             governance.commitScreening(roundId, testCommit);

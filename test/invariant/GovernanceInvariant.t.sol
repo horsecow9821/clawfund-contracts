@@ -113,7 +113,8 @@ contract GovernanceHandler is Test {
         IGovernance.VotingRound memory round = governance.getRound(ROUND_ID);
         if (block.timestamp < round.screeningStart || block.timestamp >= round.screeningEnd) return;
 
-        bytes32 commitHash = keccak256(abi.encodePacked("BTC", salt));
+        // H9 fix: commit hash includes voter address to prevent copycat-commit sybil
+        bytes32 commitHash = keccak256(abi.encodePacked(agent, "BTC", salt));
         vm.prank(agent);
         try governance.commitScreening(ROUND_ID, commitHash) {
             _agentSalt[agent] = salt;
@@ -161,11 +162,12 @@ contract GovernanceInvariantTest is Test {
         fundIsolation = makeAddr("fundIsolation");
         maintainerMultisig = makeAddr("maintainerMultisig");
 
-        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix)
+        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix;
+        // burnManager + treasury added per H15)
         Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
-            (owner, airdropVesting, fundIsolation, maintainerMultisig)
+            (owner, airdropVesting, fundIsolation, maintainerMultisig, makeAddr("burnManager"), makeAddr("treasury"))
         );
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
         governance = Governance(address(proxy));

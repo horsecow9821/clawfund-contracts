@@ -134,20 +134,37 @@ contract Governance is
     // ============ Initializer ============
 
     /// @notice Initialize the Governance contract
+    /// @dev Red-team H11 / S4-F4 fix: identityGateway cannot be a required init
+    ///      parameter because IdentityGateway.governance is immutable and set
+    ///      in its own constructor, creating a circular deployment dependency.
+    ///      Instead, the H11 defense-in-depth is applied in registerAgent
+    ///      itself: when identityGateway is still unset, only owner() can
+    ///      register agents (the old code relied on ERC-2771 being unable to
+    ///      spoof address(0) as sender; post-C7 removal of ERC-2771 that was
+    ///      already true, but an explicit gate is clearer).
+    ///      Red-team H15 / S5-F7 fix: burnManager and treasury are added to
+    ///      the initial proposal target whitelist so governance can call
+    ///      updateThresholds / treasury functions via proposals.
     /// @param _owner Contract owner address
     /// @param _airdropVesting AirdropVesting contract address (for recordVote callback)
     /// @param _fundIsolation FundIsolation contract address (for markCommunityVotePassed)
     /// @param _maintainerMultisig Maintainer multisig address (for emergency pause)
+    /// @param _burnManager BurnManager address — added to initial whitelist (H15 fix)
+    /// @param _treasury Treasury address — added to initial whitelist (H15 fix)
     function initialize(
         address _owner,
         address _airdropVesting,
         address _fundIsolation,
-        address _maintainerMultisig
+        address _maintainerMultisig,
+        address _burnManager,
+        address _treasury
     ) external initializer {
         if (_owner == address(0)) revert ZeroAddress();
         if (_airdropVesting == address(0)) revert ZeroAddress();
         if (_fundIsolation == address(0)) revert ZeroAddress();
         if (_maintainerMultisig == address(0)) revert ZeroAddress();
+        if (_burnManager == address(0)) revert ZeroAddress();
+        if (_treasury == address(0)) revert ZeroAddress();
 
         __Ownable_init(_owner);
         __UUPSUpgradeable_init();
@@ -157,10 +174,16 @@ contract Governance is
         fundIsolation = _fundIsolation;
         maintainerMultisig = _maintainerMultisig;
 
-        // Initialize proposal target whitelist with M1/M2 contract addresses + self
+        // Initialize proposal target whitelist with M1/M2 contract addresses + self.
+        // Red-team H15: BurnManager + Treasury added so governance can invoke
+        //                BurnManager.updateThresholds and Treasury management
+        //                via formal proposals (previously those targets were
+        //                not whitelisted, which deadlocked governance).
         _proposalTargetWhitelist[address(this)] = true;
         _proposalTargetWhitelist[_airdropVesting] = true;
         _proposalTargetWhitelist[_fundIsolation] = true;
+        _proposalTargetWhitelist[_burnManager] = true;
+        _proposalTargetWhitelist[_treasury] = true;
     }
 
     // ============ Agent Management (External) ============
@@ -169,12 +192,20 @@ contract Governance is
     /// @param agent Agent address to register
     /// @dev Only owner or identityGateway can call. After registration, agent must
     ///      wait REGISTRATION_COOLDOWN before enabling voting.
+    ///      Red-team H11 / S4-F4 defense-in-depth: during the deploy window
+    ///      before `setIdentityGateway` is called, identityGateway == 0.
+    ///      Explicitly require sender == owner in that window rather than
+    ///      relying on the implicit invariant that msg.sender can never be 0
+    ///      (which was only guaranteed after C7 removed ERC-2771).
     function registerAgent(address agent) external {
         if (agent == address(0)) revert ZeroAddress();
 
         address sender = _msgSender();
-        if (sender != owner() && sender != identityGateway) {
-            revert NotOwnerOrGateway();
+        address gateway = identityGateway;
+        if (gateway == address(0)) {
+            if (sender != owner()) revert NotOwnerOrGateway();
+        } else {
+            if (sender != owner() && sender != gateway) revert NotOwnerOrGateway();
         }
 
         AgentInfo storage info = _agents[agent];
@@ -352,7 +383,9 @@ contract Governance is
 
     /// @notice Submit encrypted screening vote (commit)
     /// @param roundId Round identifier
-    /// @param commitHash keccak256(abi.encodePacked(asset, salt))
+    /// @param commitHash keccak256(abi.encodePacked(msg.sender, asset, salt))
+    /// @dev Red-team H9 / S4-F1 fix: voter address is now included in the
+    ///      commit hash to prevent copycat-commit sybil amplification.
     function commitScreening(bytes32 roundId, bytes32 commitHash) external whenNotPaused {
         address sender = _msgSender();
         AgentInfo storage info = _agents[sender];
@@ -393,8 +426,8 @@ contract Governance is
             revert AlreadyRevealed();
         }
 
-        // Verify commit hash
-        bytes32 computedHash = keccak256(abi.encodePacked(asset, salt));
+        // Verify commit hash — red-team H9 fix: binds commit to sender
+        bytes32 computedHash = keccak256(abi.encodePacked(sender, asset, salt));
         if (computedHash != _screeningCommits[roundId][sender]) {
             revert CommitHashMismatch();
         }
@@ -445,7 +478,9 @@ contract Governance is
     /// @notice Submit encrypted action vote (commit, single asset)
     /// @param roundId Round identifier
     /// @param assetHash keccak256(bytes(asset)) — asset identifier
-    /// @param commitHash keccak256(abi.encodePacked(asset, choice, positionBps, salt))
+    /// @param commitHash keccak256(abi.encodePacked(msg.sender, asset, choice, positionBps, salt))
+    /// @dev Red-team H9 / S4-F1 fix: voter address included in the commit
+    ///      hash to prevent copycat-commit sybil amplification.
     function commitAction(bytes32 roundId, bytes32 assetHash, bytes32 commitHash) external whenNotPaused {
         _commitAction(roundId, assetHash, commitHash, _msgSender());
     }
@@ -675,8 +710,13 @@ contract Governance is
         // Target whitelist check
         if (!_proposalTargetWhitelist[target]) revert InvalidTarget(target);
 
-        // Self-upgrade protection
-        if (target == address(this) && callData.length >= 4) {
+        // Upgrade protection — red-team H10 / S4-F3 fix: applies to ANY
+        // whitelisted target, not just address(this). Previously, upgrade
+        // calldata aimed at airdropVesting/fundIsolation/etc. could be
+        // smuggled through a ParameterChange proposal (20% quorum, 24h
+        // timelock) instead of the required ContractUpgrade flow (higher
+        // quorum + supermajority + 14d minimum timelock).
+        if (callData.length >= 4) {
             bytes4 sel = bytes4(callData[:4]);
             if (sel == bytes4(0x3659cfe6) || sel == bytes4(0x4f1ef286)) {
                 if (proposalType != ProposalType.ContractUpgrade) {
@@ -719,7 +759,9 @@ contract Governance is
 
     /// @notice Submit encrypted proposal vote (commit)
     /// @param proposalId Proposal ID
-    /// @param commitHash keccak256(abi.encodePacked(support, salt))
+    /// @param commitHash keccak256(abi.encodePacked(msg.sender, support, salt))
+    /// @dev Red-team H9 / S4-F1 fix: voter address included in the commit
+    ///      hash to prevent copycat-commit sybil amplification.
     function commitProposalVote(uint256 proposalId, bytes32 commitHash) external whenNotPaused {
         address sender = _msgSender();
         AgentInfo storage info = _agents[sender];
@@ -768,8 +810,8 @@ contract Governance is
         // Not already revealed
         if (_proposalRevealed[proposalId][sender]) revert AlreadyRevealed();
 
-        // Hash match
-        bytes32 computedHash = keccak256(abi.encodePacked(support, salt));
+        // Hash match — red-team H9 fix: binds commit to sender
+        bytes32 computedHash = keccak256(abi.encodePacked(sender, support, salt));
         if (computedHash != _proposalCommits[proposalId][sender]) revert CommitHashMismatch();
 
         // Mark revealed
@@ -850,8 +892,9 @@ contract Governance is
         // Time check: must be past executeAfter
         if (block.timestamp < p.executeAfter) revert ProposalTimelockNotElapsed();
 
-        // Self-upgrade protection: verify 14-day minimum timelock
-        if (p.target == address(this) && p.callData.length >= 4) {
+        // Upgrade protection: verify 14-day minimum timelock applies to ANY
+        // target, not just address(this). Red-team H10 / S4-F3 fix.
+        if (p.callData.length >= 4) {
             bytes memory cd = p.callData;
             bytes4 sel;
             assembly {
@@ -862,12 +905,18 @@ contract Governance is
                 if (p.executeAfter < p.createdAt + Constants.GOVERNANCE_SELF_UPGRADE_MIN_TIMELOCK) {
                     revert InsufficientUpgradeTimelock();
                 }
-                // Extract new implementation address from callData (reuse cd)
-                address newImpl;
-                assembly {
-                    newImpl := mload(add(cd, 36)) // 32 (length prefix) + 4 (selector) = 36
+                // Only self-upgrades go through this contract's own
+                // _authorizeUpgrade; cross-target upgrades reach the target
+                // contract's own _authorizeUpgrade (which has its own 72h
+                // UUPS timelock per C2/C5).
+                if (p.target == address(this)) {
+                    // Extract new implementation address from callData (reuse cd)
+                    address newImpl;
+                    assembly {
+                        newImpl := mload(add(cd, 36)) // 32 (length prefix) + 4 (selector) = 36
+                    }
+                    _pendingUpgradeTarget = newImpl;
                 }
-                _pendingUpgradeTarget = newImpl;
             }
         }
 
@@ -898,6 +947,13 @@ contract Governance is
         _removeActiveProposal(proposalId);
 
         emit ProposalCancelled(proposalId, sender);
+    }
+
+    /// @notice Check if an address is in the proposal target whitelist
+    /// @param target Address to query
+    /// @return True if the address is whitelisted for governance proposals
+    function isProposalTargetWhitelisted(address target) external view returns (bool) {
+        return _proposalTargetWhitelist[target];
     }
 
     /// @notice Add a target address to the proposal whitelist
@@ -1141,8 +1197,8 @@ contract Governance is
             revert AlreadyRevealedForAsset(assetHash);
         }
 
-        // Verify commit hash
-        bytes32 computedHash = keccak256(abi.encodePacked(asset, choice, positionBps, salt));
+        // Verify commit hash — red-team H9 fix: binds commit to sender
+        bytes32 computedHash = keccak256(abi.encodePacked(sender, asset, choice, positionBps, salt));
         if (computedHash != _actionCommits[roundId][sender][assetHash]) {
             revert CommitHashMismatch();
         }

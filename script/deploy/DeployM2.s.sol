@@ -24,6 +24,8 @@ contract DeployM2 is Script {
 
         address fundIsolationProxy = vm.envAddress("FUND_ISOLATION_PROXY");
         address airdropVestingProxy = vm.envAddress("AIRDROP_VESTING_PROXY");
+        address burnManagerProxy = vm.envAddress("BURN_MANAGER_PROXY");
+        address treasuryProxy = vm.envAddress("TREASURY_PROXY");
         // Red-team S4-F2 fix: Governance no longer takes a trusted forwarder.
         address verifierHotWallet = vm.envAddress("VERIFIER_HOT_WALLET");
         address multisig = vm.envAddress("MULTISIG_ADDRESS");
@@ -38,13 +40,16 @@ contract DeployM2 is Script {
         FundIsolation fundIsolationV2 = new FundIsolation();
         console.log("FundIsolation v2 impl:", address(fundIsolationV2));
 
-        // 2. Deploy Governance implementation + proxy (no trusted forwarder param after C7 fix)
+        // 2. Deploy Governance implementation + proxy (no trusted forwarder param after C7 fix).
+        //    Red-team H15 / S5-F7: BurnManager + Treasury added to initial whitelist so
+        //    governance proposals can target them without requiring a follow-up
+        //    addProposalTarget proposal.
         Governance govImpl = new Governance();
         console.log("Governance impl:", address(govImpl));
 
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
-            (multisig, airdropVestingProxy, fundIsolationProxy, multisig)
+            (multisig, airdropVestingProxy, fundIsolationProxy, multisig, burnManagerProxy, treasuryProxy)
         );
         ERC1967Proxy govProxy = new ERC1967Proxy(address(govImpl), initData);
         Governance governance = Governance(address(govProxy));

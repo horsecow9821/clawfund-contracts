@@ -39,11 +39,12 @@ contract IdentityGatewayTest is Test {
         nonOwner = makeAddr("nonOwner");
         nonVerifier = makeAddr("nonVerifier");
 
-        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix)
+        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix;
+        // burnManager + treasury added to initial whitelist per H15)
         Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
-            (governanceOwner, airdropVesting, fundIsolation, maintainerMultisig)
+            (governanceOwner, airdropVesting, fundIsolation, maintainerMultisig, makeAddr("burnManager"), makeAddr("treasury"))
         );
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
         governance = Governance(address(proxy));

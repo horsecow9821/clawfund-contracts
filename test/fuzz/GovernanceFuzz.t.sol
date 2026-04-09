@@ -26,11 +26,12 @@ contract GovernanceFuzzTest is Test {
         fundIsolation = makeAddr("fundIsolation");
         maintainerMultisig = makeAddr("maintainerMultisig");
 
-        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix)
+        // Deploy Governance via UUPS proxy (no trustedForwarder after C7 fix;
+        // burnManager + treasury added to initial whitelist per H15)
         Governance impl = new Governance();
         bytes memory initData = abi.encodeCall(
             Governance.initialize,
-            (owner, airdropVesting, fundIsolation, maintainerMultisig)
+            (owner, airdropVesting, fundIsolation, maintainerMultisig, makeAddr("burnManager"), makeAddr("treasury"))
         );
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
         governance = Governance(address(proxy));
@@ -82,7 +83,8 @@ contract GovernanceFuzzTest is Test {
         // Commit
         vm.warp(round.screeningStart);
         bytes32 screenSalt = keccak256(abi.encodePacked("fuzz_screen_salt", roundId));
-        bytes32 screenCommit = keccak256(abi.encodePacked("BTC/USDT", screenSalt));
+        // H9 fix: commit hash includes voter address
+        bytes32 screenCommit = keccak256(abi.encodePacked(agent, "BTC/USDT", screenSalt));
         vm.prank(agent);
         governance.commitScreening(roundId, screenCommit);
 
@@ -114,8 +116,8 @@ contract GovernanceFuzzTest is Test {
         bytes32 roundId = keccak256(abi.encodePacked("fuzz_screening_round", salt));
         IGovernance.VotingRound memory round = _createStandardRound(roundId);
 
-        // Compute commit hash matching the contract's formula
-        bytes32 commitHash = keccak256(abi.encodePacked(asset, salt));
+        // Compute commit hash matching the contract's formula (H9 fix: includes voter)
+        bytes32 commitHash = keccak256(abi.encodePacked(agent, asset, salt));
 
         // Commit during screening phase
         vm.warp(round.screeningStart);
@@ -174,8 +176,8 @@ contract GovernanceFuzzTest is Test {
         string memory asset = "BTC/USDT";
         bytes32 assetHash = keccak256(bytes(asset));
 
-        // Compute action commit hash matching the contract's formula
-        bytes32 commitHash = keccak256(abi.encodePacked(asset, choice, positionBps, salt));
+        // Compute action commit hash matching the contract's formula (H9 fix: includes voter)
+        bytes32 commitHash = keccak256(abi.encodePacked(agent, asset, choice, positionBps, salt));
 
         vm.prank(agent);
         governance.commitAction(roundId, assetHash, commitHash);
@@ -233,7 +235,8 @@ contract GovernanceFuzzTest is Test {
         for (uint256 i = 0; i < totalVoters; i++) {
             bool support = i < forCount;
             bytes32 voteSalt = keccak256(abi.encodePacked("fuzz_prop_salt", i));
-            bytes32 commitHash = keccak256(abi.encodePacked(support, voteSalt));
+            // H9 fix: commit hash includes voter address
+            bytes32 commitHash = keccak256(abi.encodePacked(agents[i], support, voteSalt));
             vm.prank(agents[i]);
             governance.commitProposalVote(proposalId, commitHash);
         }
@@ -296,7 +299,8 @@ contract GovernanceFuzzTest is Test {
             vm.warp(round.screeningStart);
             for (uint256 i = 0; i < n; i++) {
                 bytes32 screenSalt = keccak256(abi.encodePacked("ext_screen_salt", i));
-                bytes32 commitHash = keccak256(abi.encodePacked("BTC/USDT", screenSalt));
+                // H9 fix: commit hash includes voter address
+                bytes32 commitHash = keccak256(abi.encodePacked(agents[i], "BTC/USDT", screenSalt));
                 vm.prank(agents[i]);
                 governance.commitScreening(roundId, commitHash);
             }
@@ -318,8 +322,9 @@ contract GovernanceFuzzTest is Test {
             bytes32 assetHash = keccak256(bytes("BTC/USDT"));
             for (uint256 i = 0; i < n; i++) {
                 bytes32 actionSalt = keccak256(abi.encodePacked("ext_action_salt", i));
+                // H9 fix: commit hash includes voter address
                 bytes32 commitHash = keccak256(
-                    abi.encodePacked("BTC/USDT", IGovernance.ActionChoice.Buy, uint256(5000), actionSalt)
+                    abi.encodePacked(agents[i], "BTC/USDT", IGovernance.ActionChoice.Buy, uint256(5000), actionSalt)
                 );
                 vm.prank(agents[i]);
                 governance.commitAction(roundId, assetHash, commitHash);
