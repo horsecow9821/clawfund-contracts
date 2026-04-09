@@ -46,6 +46,8 @@ interface IFundIsolation {
     error UpgradeNotScheduled();
     error UpgradeImplementationMismatch(address expected, address got);
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
+    // Red-team H8 / S3-F8: Treasury pool manager is hard-coupled to Treasury forever
+    error TreasuryPoolManagerImmutable();
 
     // ============ Enums ============
     enum TransferStatus {

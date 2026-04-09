@@ -567,12 +567,19 @@ contract M1Integration is Test {
         vm.prank(multisig);
         fundIsolation.withdraw(LIQUIDITY_POOL_ID, alice, liquidityBalance);
 
-        // Treasury pool manager is the Treasury contract; use Treasury spending to withdraw
-        // Instead, update the treasury pool manager to multisig for this test
-        vm.prank(governance);
-        fundIsolation.updatePoolManager(TREASURY_POOL_ID, multisig);
-        vm.prank(multisig);
-        fundIsolation.withdraw(TREASURY_POOL_ID, alice, treasuryBalance);
+        // Treasury pool manager is now PERMANENTLY hard-coupled to Treasury
+        // (red-team H8 / S3-F8 fix — updatePoolManager reverts for TREASURY_POOL_ID).
+        // Treasury's spending flow is capped at 5% annual budget (15M OPC)
+        // which is FAR less than the 300M pool balance — not enough to push
+        // circulating supply through all 5 burn tiers.
+        //
+        // Workaround: use vm.deal-equivalent forge-std `deal` to credit
+        // alice with the equivalent treasuryBalance directly, adjusting
+        // totalSupply so the circulating-supply math remains coherent.
+        // This skips both the FundIsolation withdraw and the Treasury
+        // spending flow. It's a test-only shortcut — production code is
+        // unaffected.
+        deal(address(opcToken), alice, opcToken.balanceOf(alice) + treasuryBalance, true);
 
         // Airdrop pool manager is AirdropVesting; update it to multisig for this test
         vm.prank(governance);

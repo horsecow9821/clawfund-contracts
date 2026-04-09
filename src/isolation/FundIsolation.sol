@@ -16,6 +16,13 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     // --- Constants ---
     uint256 public constant MIN_TIMELOCK = 48 hours;
     uint256 public constant EXECUTION_WINDOW = 72 hours;
+    /// @notice Red-team H8 / S3-F8 fix: the Treasury pool's manager is
+    ///         hard-coupled to the Treasury contract forever. Any attempt
+    ///         (even via governance) to rotate TREASURY_POOL_ID's manager
+    ///         is rejected with TreasuryPoolManagerImmutable. This removes
+    ///         the privilege-cliff where a single governance key could
+    ///         brick the ecosystem fund by pointing the pool elsewhere.
+    bytes32 public constant TREASURY_POOL_ID = keccak256("M1_Treasury");
 
     // --- Storage ---
     address public token;
@@ -136,9 +143,18 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     ///      in a single transaction, bypassing every triple-lock.
     ///      Now gated on the live Governance contract, so any manager rotation
     ///      must go through a formal proposal + vote + timelock.
+    ///
+    ///      Red-team H8 / S3-F8 fix: the Treasury pool manager is additionally
+    ///      HARD-CODED to whatever address was set at registerPool time. Any
+    ///      attempt to rotate TREASURY_POOL_ID's manager reverts, even if the
+    ///      governance contract is the caller. This removes the single-key
+    ///      brick vector where a compromised governance could point the
+    ///      Treasury pool away from the Treasury contract, permanently
+    ///      disabling all ecosystem spending with no recovery path.
     /// @param poolId The pool to update
     /// @param newManager The new manager address
     function updatePoolManager(bytes32 poolId, address newManager) external onlyGovernance poolExists(poolId) {
+        if (poolId == TREASURY_POOL_ID) revert TreasuryPoolManagerImmutable();
         if (newManager == address(0)) revert ZeroAddress();
 
         address oldManager = _pools[poolId].manager;

@@ -588,6 +588,34 @@ contract FundIsolationTest is Test {
         isolation.updatePoolManager(fakePool, managerA);
     }
 
+    // --- Red-team H8 / S3-F8 regression: Treasury pool manager immutable ---
+
+    /// @notice The Treasury pool manager is permanently fixed at whatever
+    ///         address was passed to registerPool. Even governance (with all
+    ///         timelocks satisfied) cannot rotate it. This removes the
+    ///         privilege-cliff where a single compromised governance key
+    ///         could brick all ecosystem spending.
+    function test_H8_updatePoolManager_revertsForTreasuryPool() public {
+        // Register the Treasury pool with a placeholder Treasury manager.
+        bytes32 treasuryPoolId = keccak256("M1_Treasury");
+        address treasuryPlaceholder = makeAddr("treasuryPlaceholder");
+        isolation.registerPool(treasuryPoolId, "M1_Treasury", treasuryPlaceholder);
+
+        // Even as the live governance contract, rotation must revert.
+        vm.prank(governance);
+        vm.expectRevert(IFundIsolation.TreasuryPoolManagerImmutable.selector);
+        isolation.updatePoolManager(treasuryPoolId, makeAddr("evil"));
+
+        // Manager is unchanged.
+        IFundIsolation.Pool memory pool = isolation.getPool(treasuryPoolId);
+        assertEq(pool.manager, treasuryPlaceholder);
+    }
+
+    /// @notice Verify the compile-time constant matches the runtime value.
+    function test_H8_treasuryPoolIdConstant() public view {
+        assertEq(isolation.TREASURY_POOL_ID(), keccak256("M1_Treasury"));
+    }
+
     function test_setGovernance_oneTime() public {
         // Already set in setUp() — a second call must revert.
         vm.expectRevert(IFundIsolation.GovernanceAlreadySet.selector);
