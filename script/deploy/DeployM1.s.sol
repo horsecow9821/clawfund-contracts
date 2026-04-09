@@ -89,8 +89,10 @@ contract DeployM1 is Script {
         // 6. FundIsolation (UUPS proxy)
         _deployFundIsolation(multisig);
 
-        // 7. Treasury (UUPS proxy)
-        _deployTreasury(deployer, multisig, founderColdWallet);
+        // 7. Treasury (UUPS proxy) — 4 signers at init (deployer + 3 permanent),
+        //    deployer is removed post-deployment leaving a resilient 2-of-3
+        //    (multisig, founderColdWallet, founderHotWallet). See red-team S5-F3 / C10.
+        _deployTreasury(deployer, multisig, founderColdWallet, founderHotWallet);
 
         // 8. AirdropVesting (UUPS proxy)
         _deployAirdropVesting(multisig);
@@ -118,12 +120,23 @@ contract DeployM1 is Script {
         console.log("FundIsolation (proxy):", address(proxy));
     }
 
-    function _deployTreasury(address deployer, address multisig, address founderColdWallet) internal {
+    /// @dev Red-team S5-F3 (C10) fix: initialize with 4 signers so that the
+    ///      post-deploy state (after deployer removal) is 2-of-3 rather than
+    ///      the previous 2-of-2 dead-man switch. Losing any single key no
+    ///      longer bricks the 300M OPC Treasury.
+    ///      Post-deploy set: [multisig, founderColdWallet, founderHotWallet].
+    function _deployTreasury(
+        address deployer,
+        address multisig,
+        address founderColdWallet,
+        address founderHotWallet
+    ) internal {
         Treasury tImpl = new Treasury();
-        address[] memory signers = new address[](3);
+        address[] memory signers = new address[](4);
         signers[0] = deployer;
         signers[1] = multisig;
         signers[2] = founderColdWallet;
+        signers[3] = founderHotWallet;
         bytes memory initData =
             abi.encodeCall(Treasury.initialize, (address(opcToken), address(fundIsolation), signers, 2));
         ERC1967Proxy proxy = new ERC1967Proxy(address(tImpl), initData);
