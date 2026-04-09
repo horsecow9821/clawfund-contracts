@@ -46,6 +46,7 @@ contract M1Integration is Test {
     address public signer1;
     address public signer2;
     address public voteOracle;
+    address public governance; // stub governance for C3+C4 gating
 
     // ============ Pool IDs ============
     bytes32 public constant TREASURY_POOL_ID = keccak256(abi.encodePacked("M1_Treasury"));
@@ -70,6 +71,7 @@ contract M1Integration is Test {
         signer1 = makeAddr("signer1");
         signer2 = makeAddr("signer2");
         voteOracle = makeAddr("voteOracle");
+        governance = makeAddr("governance");
 
         // --- 1. Deploy OPCToken ---
         opcToken = new OPCToken();
@@ -154,6 +156,9 @@ contract M1Integration is Test {
         _registerPoolAndDeposit("Growth_Marketing", multisig, Constants.MARKETING_ALLOCATION);
         _registerPoolAndDeposit("Liquidity_Pool", multisig, Constants.LIQUIDITY_SEED_ALLOCATION);
         _registerPoolAndDeposit("Reserve_Pool", multisig, Constants.RESERVE_ALLOCATION);
+
+        // --- 14. Wire a stub governance for C3+C4 gated ops ---
+        fundIsolation.setGovernance(governance);
     }
 
     // ============ Helpers ============
@@ -423,7 +428,8 @@ contract M1Integration is Test {
             fundIsolation.proposeCrossPoolTransfer(PROMOTION_POOL_ID, MARKETING_POOL_ID, transferAmount);
         assertEq(proposalId, 0, "First proposal should have ID 0");
 
-        // Step 2: Owner marks community vote passed
+        // Step 2: Governance marks community vote passed (red-team C4 fix)
+        vm.prank(governance);
         fundIsolation.markCommunityVotePassed(proposalId);
 
         IFundIsolation.CrossPoolTransfer memory transfer = fundIsolation.getTransfer(proposalId);
@@ -545,11 +551,13 @@ contract M1Integration is Test {
 
         // Treasury pool manager is the Treasury contract; use Treasury spending to withdraw
         // Instead, update the treasury pool manager to multisig for this test
+        vm.prank(governance);
         fundIsolation.updatePoolManager(TREASURY_POOL_ID, multisig);
         vm.prank(multisig);
         fundIsolation.withdraw(TREASURY_POOL_ID, alice, treasuryBalance);
 
         // Airdrop pool manager is AirdropVesting; update it to multisig for this test
+        vm.prank(governance);
         fundIsolation.updatePoolManager(AIRDROP_POOL_ID, multisig);
         vm.prank(multisig);
         fundIsolation.withdraw(AIRDROP_POOL_ID, alice, airdropBalance);

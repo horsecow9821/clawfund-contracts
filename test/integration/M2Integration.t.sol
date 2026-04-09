@@ -633,10 +633,11 @@ contract M2Integration is Test {
         uint256 proposalId2 =
             fundIsolation.proposeCrossPoolTransfer(PROMOTION_POOL_ID, MARKETING_POOL_ID, 500_000 * 1e18);
 
-        // Verify owner (deployer) can also call markCommunityVotePassed
+        // Red-team S3-F2 (C4) fix: owner can NOT mark community vote anymore.
+        // Only the Governance contract can. This test was previously named
+        // "owner should also be able" and was the exact C4 bug under test.
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         fundIsolation.markCommunityVotePassed(proposalId2);
-        IFundIsolation.CrossPoolTransfer memory transfer2 = fundIsolation.getTransfer(proposalId2);
-        assertTrue(transfer2.communityVotePassed, "Owner should also be able to mark vote passed");
 
         // Create a third transfer to test unauthorized access
         vm.prank(multisig);
@@ -649,7 +650,7 @@ contract M2Integration is Test {
         vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         fundIsolation.markCommunityVotePassed(proposalId3);
 
-        // Verify multisig cannot call markCommunityVotePassed (only governance or owner)
+        // Verify multisig cannot call markCommunityVotePassed (only governance, post-C4).
         vm.prank(multisig);
         vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         fundIsolation.markCommunityVotePassed(proposalId3);

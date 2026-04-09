@@ -110,16 +110,17 @@ contract FundIsolationV2Test is Test {
         assertTrue(transfer.communityVotePassed);
     }
 
-    function test_markCommunityVotePassed_byOwner_succeeds() public {
+    // Red-team S3-F2 (C4) fix: owner MUST NOT be able to mark community vote.
+    // The old "backward compatibility" branch was the bug — it made the third
+    // triple-lock fictional. Test is inverted to guard the fix.
+    function test_markCommunityVotePassed_byOwner_reverts() public {
         // Create a proposal
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, 50_000 * 1e18);
 
-        // Owner marks vote passed (backward compatibility)
+        // Even without setGovernance, owner must NOT be able to mark.
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         isolation.markCommunityVotePassed(proposalId);
-
-        IFundIsolation.CrossPoolTransfer memory transfer = isolation.getTransfer(proposalId);
-        assertTrue(transfer.communityVotePassed);
     }
 
     function test_markCommunityVotePassed_byRandomAddress_reverts() public {

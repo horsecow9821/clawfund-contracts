@@ -59,6 +59,17 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         _;
     }
 
+    /// @dev Red-team S3-F1 / S3-F2 fix: admin ops on pool manager and
+    ///      community-vote mark are gated on the live governance contract,
+    ///      NOT on owner(). Before setGovernance is called these paths are
+    ///      unreachable (governance == 0), which is the intended M1-only
+    ///      posture — no legitimate reason to rotate pool managers or
+    ///      forge community votes before M2 goes live.
+    modifier onlyGovernance() {
+        if (governance == address(0) || msg.sender != governance) revert NotAuthorized();
+        _;
+    }
+
     modifier poolExists(bytes32 poolId) {
         if (!_pools[poolId].exists) revert PoolNotFound(poolId);
         _;
@@ -109,10 +120,16 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         emit PoolWithdraw(poolId, to, amount);
     }
 
-    /// @notice Update the manager of a pool
+    /// @notice Update the manager of a pool.
+    /// @dev Red-team S3-F1 (C3) fix: was `onlyOwner`. A compromised owner
+    ///      (or even a non-malicious rotation mistake) could previously swap
+    ///      the manager to a controlled EOA and drain the pool via withdraw()
+    ///      in a single transaction, bypassing every triple-lock.
+    ///      Now gated on the live Governance contract, so any manager rotation
+    ///      must go through a formal proposal + vote + timelock.
     /// @param poolId The pool to update
     /// @param newManager The new manager address
-    function updatePoolManager(bytes32 poolId, address newManager) external onlyOwner poolExists(poolId) {
+    function updatePoolManager(bytes32 poolId, address newManager) external onlyGovernance poolExists(poolId) {
         if (newManager == address(0)) revert ZeroAddress();
 
         address oldManager = _pools[poolId].manager;
@@ -160,19 +177,32 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         emit CrossPoolTransferProposed(proposalId, fromPool, toPool, amount, executeAfter);
     }
 
-    /// @notice Set the governance contract address. Only owner can call.
+    /// @notice Set the governance contract address. Only owner can call, ONE-TIME.
+    /// @dev Red-team S3-F2 side-effect fix: one-shot guard prevents owner from
+    ///      flipping governance back and forth to forge community votes via a
+    ///      sham governance contract, then reverting. After M2 deployment the
+    ///      value is immutable in practice.
     /// @param _governance The governance contract address
     function setGovernance(address _governance) external onlyOwner {
         if (_governance == address(0)) revert ZeroAddress();
+        if (governance != address(0)) revert GovernanceAlreadySet();
         governance = _governance;
         emit GovernanceSet(_governance);
     }
 
-    /// @notice Mark a cross-pool transfer proposal as having passed community vote. Owner or governance.
+    /// @notice Mark a cross-pool transfer proposal as having passed community vote.
+    /// @dev Red-team S3-F2 (C4) fix: previously allowed `owner()` to mark votes,
+    ///      making the third "community vote" lock of the triple-lock entirely
+    ///      fictional (owner could rubber-stamp themselves). Now only the real
+    ///      Governance contract can mark. Also requires status == Pending so a
+    ///      cancelled or already-executed proposal cannot have its bool flipped
+    ///      after the fact.
     /// @param proposalId The proposal to mark
-    function markCommunityVotePassed(uint256 proposalId) external {
-        if (msg.sender != governance && msg.sender != owner()) revert NotAuthorized();
-        _transfers[proposalId].communityVotePassed = true;
+    function markCommunityVotePassed(uint256 proposalId) external onlyGovernance {
+        CrossPoolTransfer storage transfer_ = _transfers[proposalId];
+        if (transfer_.status != TransferStatus.Pending) revert NotAuthorized();
+        transfer_.communityVotePassed = true;
+        emit CommunityVoteMarked(proposalId, msg.sender);
     }
 
     /// @notice Execute a cross-pool transfer after all three conditions are met.

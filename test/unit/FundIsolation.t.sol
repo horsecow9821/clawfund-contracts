@@ -53,6 +53,11 @@ contract FundIsolationTest is Test {
         isolation.registerPool(poolA, "Treasury", managerA);
         isolation.registerPool(poolB, "Airdrop", managerB);
 
+        // Red-team S3-F1/S3-F2 (C3+C4) fix: wire a stub governance address
+        // so updatePoolManager and markCommunityVotePassed are reachable.
+        // Most tests prank `governance` before calling these.
+        isolation.setGovernance(governance);
+
         // Distribute tokens: alice gets all for testing
         address[] memory recipients = new address[](1);
         uint256[] memory amounts = new uint256[](1);
@@ -274,6 +279,7 @@ contract FundIsolationTest is Test {
         assertEq(isolation.transferCount(), 1);
 
         // Step 2: Owner marks community vote as passed
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
 
         IFundIsolation.CrossPoolTransfer memory transfer = isolation.getTransfer(proposalId);
@@ -310,6 +316,7 @@ contract FundIsolationTest is Test {
         isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
 
         // Mark vote, warp, then execute
+        vm.prank(governance);
         isolation.markCommunityVotePassed(0);
         vm.warp(block.timestamp + TIMELOCK + 1);
 
@@ -324,6 +331,7 @@ contract FundIsolationTest is Test {
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
 
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
 
         // Don't warp, try to execute immediately
@@ -354,6 +362,7 @@ contract FundIsolationTest is Test {
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
 
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
 
         // Warp past timelock + execution window
@@ -375,6 +384,7 @@ contract FundIsolationTest is Test {
 
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
         isolation.executeCrossPoolTransfer(proposalId);
@@ -449,6 +459,7 @@ contract FundIsolationTest is Test {
 
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
         isolation.executeCrossPoolTransfer(proposalId);
@@ -464,10 +475,14 @@ contract FundIsolationTest is Test {
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
 
+        // Mark vote BEFORE cancelling (red-team S3-F2 fix now rejects mark
+        // on non-Pending status, so we cannot mark after cancellation).
+        vm.prank(governance);
+        isolation.markCommunityVotePassed(proposalId);
+
         vm.prank(multisig);
         isolation.cancelCrossPoolTransfer(proposalId);
 
-        isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
 
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.TransferCancelled.selector, proposalId));
@@ -476,14 +491,38 @@ contract FundIsolationTest is Test {
 
     // ============ Mark Community Vote ============
 
-    function test_markCommunityVotePassed_onlyOwner() public {
+    // Red-team S3-F2 (C4) regression: owner MUST NOT be able to mark community vote.
+    function test_markCommunityVotePassed_revertsIfOwner() public {
         uint256 transferAmount = 50_000 * 1e18;
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
 
-        // Non-owner should revert
+        // Owner (this contract, deployer) must revert — this was the C4 bug.
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
+        isolation.markCommunityVotePassed(proposalId);
+    }
+
+    function test_markCommunityVotePassed_revertsIfNotGovernance() public {
+        uint256 transferAmount = 50_000 * 1e18;
+        vm.prank(multisig);
+        uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
+        isolation.markCommunityVotePassed(proposalId);
+    }
+
+    function test_markCommunityVotePassed_revertsIfCancelled() public {
+        uint256 transferAmount = 50_000 * 1e18;
+        vm.prank(multisig);
+        uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+
+        vm.prank(multisig);
+        isolation.cancelCrossPoolTransfer(proposalId);
+
+        // After cancellation the bool cannot be flipped post-hoc.
+        vm.prank(governance);
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         isolation.markCommunityVotePassed(proposalId);
     }
 
@@ -511,31 +550,48 @@ contract FundIsolationTest is Test {
 
     // ============ Pool Manager Update ============
 
-    function test_updatePoolManager_works() public {
+    // Red-team S3-F1 (C3) regression: updatePoolManager is now onlyGovernance.
+
+    function test_updatePoolManager_worksFromGovernance() public {
         address newManager = makeAddr("newManager");
         vm.expectEmit(true, false, false, true);
         emit IFundIsolation.ManagerUpdated(poolA, managerA, newManager);
+        vm.prank(governance);
         isolation.updatePoolManager(poolA, newManager);
 
         IFundIsolation.Pool memory pool = isolation.getPool(poolA);
         assertEq(pool.manager, newManager);
     }
 
-    function test_updatePoolManager_revertsIfNotOwner() public {
+    function test_updatePoolManager_revertsIfOwner() public {
+        // Owner (this contract) must NOT be able to rotate a pool manager.
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
+        isolation.updatePoolManager(poolA, alice);
+    }
+
+    function test_updatePoolManager_revertsIfNotGovernance() public {
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
         isolation.updatePoolManager(poolA, alice);
     }
 
     function test_updatePoolManager_revertsZeroAddress() public {
+        vm.prank(governance);
         vm.expectRevert(IFundIsolation.ZeroAddress.selector);
         isolation.updatePoolManager(poolA, address(0));
     }
 
     function test_updatePoolManager_revertsPoolNotFound() public {
         bytes32 fakePool = keccak256(abi.encodePacked("Fake"));
+        vm.prank(governance);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.PoolNotFound.selector, fakePool));
         isolation.updatePoolManager(fakePool, managerA);
+    }
+
+    function test_setGovernance_oneTime() public {
+        // Already set in setUp() — a second call must revert.
+        vm.expectRevert(IFundIsolation.GovernanceAlreadySet.selector);
+        isolation.setGovernance(makeAddr("otherGovernance"));
     }
 
     // ============ View Functions ============
@@ -595,6 +651,7 @@ contract FundIsolationTest is Test {
 
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
         isolation.executeCrossPoolTransfer(proposalId);
@@ -610,6 +667,7 @@ contract FundIsolationTest is Test {
         uint256 transferAmount = 200_000 * 1e18;
         vm.prank(multisig);
         uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+        vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
 
         // Drain poolA balance below the transfer amount before execution

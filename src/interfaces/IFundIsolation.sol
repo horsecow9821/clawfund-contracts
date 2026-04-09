@@ -17,6 +17,7 @@ interface IFundIsolation {
     );
     event CrossPoolTransferExecuted(uint256 indexed proposalId);
     event CrossPoolTransferCancelled(uint256 indexed proposalId);
+    event CommunityVoteMarked(uint256 indexed proposalId, address indexed marker);
     event TimelockUpdated(uint256 oldTimelock, uint256 newTimelock);
     event ManagerUpdated(bytes32 indexed poolId, address oldManager, address newManager);
     event FundIsolationInitialized(address token, address multisig, uint256 timelock);
@@ -37,6 +38,7 @@ interface IFundIsolation {
     error NotAuthorized();
     error CommunityVoteNotPassed(uint256 proposalId);
     error TimelockTooShort(uint256 minimum);
+    error GovernanceAlreadySet();
 
     // ============ Enums ============
     enum TransferStatus {
