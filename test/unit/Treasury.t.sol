@@ -929,4 +929,96 @@ contract TreasuryTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ITreasury.ProposalNotReady.selector, proposal.executeAfter));
         treasury.executeSpending(proposalId);
     }
+
+    // ============ M14: proposeSpendingFrom (multi-pool) Tests ============
+
+    bytes32 constant PROMOTION_POOL_ID = keccak256("Growth_Promotion");
+
+    /// @notice proposeSpendingFrom targets a specific pool and executeSpending withdraws from it.
+    function test_M14_proposeSpendingFrom_withdrawsFromTargetPool() public {
+        // Register a second pool managed by Treasury and deposit into it
+        fundIsolation.registerPool(PROMOTION_POOL_ID, "Growth_Promotion", address(treasury));
+        uint256 depositAmount = 50_000_000 * 1e18;
+        token.approve(address(fundIsolation), depositAmount);
+        fundIsolation.deposit(PROMOTION_POOL_ID, depositAmount);
+
+        uint256 spendAmount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpendingFrom(alice, spendAmount, "Promotion grant", PROMOTION_POOL_ID);
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+
+        // alice received tokens
+        assertEq(token.balanceOf(alice), spendAmount);
+        // Promotion pool balance decreased
+        assertEq(fundIsolation.getPoolBalance(PROMOTION_POOL_ID), depositAmount - spendAmount);
+        // Treasury pool balance unchanged
+        assertEq(fundIsolation.getPoolBalance(TREASURY_POOL_ID), Constants.TREASURY_ALLOCATION);
+    }
+
+    /// @notice proposeSpendingFrom with zero poolId must revert.
+    function test_M14_proposeSpendingFrom_revertsZeroPoolId() public {
+        vm.prank(signer1);
+        vm.expectRevert(ITreasury.ZeroAmount.selector);
+        treasury.proposeSpendingFrom(alice, 1_000_000 * 1e18, "Grant", bytes32(0));
+    }
+
+    /// @notice Default proposeSpending still uses TREASURY_POOL_ID (backward compat).
+    function test_M14_proposeSpending_defaultPoolIdIsTrasuryPool() public {
+        uint256 amount = 1_000_000 * 1e18;
+
+        vm.prank(signer1);
+        uint256 proposalId = treasury.proposeSpending(alice, amount, "Default pool");
+
+        vm.prank(signer2);
+        treasury.signProposal(proposalId);
+
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(proposalId);
+
+        // Withdrew from Treasury pool
+        assertEq(fundIsolation.getPoolBalance(TREASURY_POOL_ID), Constants.TREASURY_ALLOCATION - amount);
+        assertEq(token.balanceOf(alice), amount);
+    }
+
+    /// @notice proposeSpendingFrom reverts for non-signer callers.
+    function test_M14_proposeSpendingFrom_revertsNonSigner() public {
+        vm.prank(alice);
+        vm.expectRevert(ITreasury.NotSigner.selector);
+        treasury.proposeSpendingFrom(alice, 1_000_000 * 1e18, "Grant", TREASURY_POOL_ID);
+    }
+
+    /// @notice Annual budget applies across all pools' spending.
+    function test_M14_annualBudget_appliesAcrossAllPools() public {
+        // Register Promotion pool
+        fundIsolation.registerPool(PROMOTION_POOL_ID, "Growth_Promotion", address(treasury));
+        token.approve(address(fundIsolation), 50_000_000 * 1e18);
+        fundIsolation.deposit(PROMOTION_POOL_ID, 50_000_000 * 1e18);
+
+        uint256 yearBudget = treasury.currentYearBudget();
+
+        // Spend almost all budget from Treasury pool
+        vm.prank(signer1);
+        uint256 pid1 = treasury.proposeSpending(alice, yearBudget - 1, "Big spend");
+        vm.prank(signer2);
+        treasury.signProposal(pid1);
+        vm.warp(block.timestamp + 48 hours + 1);
+        treasury.executeSpending(pid1);
+
+        // Now try spending 2 from Promotion pool — exceeds annual budget
+        vm.prank(signer1);
+        uint256 pid2 = treasury.proposeSpendingFrom(alice, 2, "Over budget", PROMOTION_POOL_ID);
+        vm.prank(signer2);
+        treasury.signProposal(pid2);
+        vm.warp(block.timestamp + 48 hours + 1);
+
+        vm.expectRevert(abi.encodeWithSelector(ITreasury.AnnualBudgetExceeded.selector, 1, 2));
+        treasury.executeSpending(pid2);
+    }
 }
+

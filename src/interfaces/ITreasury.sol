@@ -85,6 +85,7 @@ interface ITreasury {
 
     // ============ Functions ============
     function proposeSpending(address recipient, uint256 amount, string calldata purpose) external returns (uint256 proposalId);
+    function proposeSpendingFrom(address recipient, uint256 amount, string calldata purpose, bytes32 poolId) external returns (uint256 proposalId);
     function signProposal(uint256 proposalId) external;
     function executeSpending(uint256 proposalId) external;
     function cancelSpending(uint256 proposalId) external;

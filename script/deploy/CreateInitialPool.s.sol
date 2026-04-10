@@ -82,8 +82,10 @@ interface IUniswapV3Pool {
 ///      - Fee tier 0.3% (3000)
 ///      - Initial price target $0.00016/OPC (assuming ETH = $2000)
 ///      - Full range liquidity (MIN_TICK to MAX_TICK aligned to spacing 60)
-///      Run AFTER DeployM1.s.sol on mainnet, with the deployer wallet holding
-///      both 5M OPC (from LIQUIDITY_SEED_ALLOCATION) and at least 0.41 ETH.
+///      Run AFTER DeployM1.s.sol on mainnet. The 5M OPC (LIQUIDITY_SEED_ALLOCATION)
+///      are held in FundIsolation's Liquidity_Pool; the multisig manager must
+///      withdraw them to the deployer wallet before running this script.
+///      The deployer wallet also needs at least 0.41 ETH for WETH wrapping + gas.
 contract CreateInitialPool is Script {
     using SafeERC20 for IERC20;
 

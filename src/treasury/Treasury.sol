@@ -43,6 +43,11 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     ///         kind is "ADD", "REMOVE", or "THRESHOLD" encoded as a bytes32.
     mapping(bytes32 => uint256) private _signerChangeReadyAt;
 
+    // --- M14: per-proposal pool targeting ---
+    /// @notice Maps proposalId -> poolId for multi-pool spending.
+    ///         If zero, defaults to TREASURY_POOL_ID for backward compatibility.
+    mapping(uint256 => bytes32) private _proposalPoolId;
+
     // --- UUPS upgrade timelock (red-team C2/C5 fix) ---
     /// @notice 72h delay between scheduling a new implementation and executing the upgrade.
     uint256 public constant UPGRADE_DELAY = 72 hours;
@@ -52,8 +57,9 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     uint256 public pendingUpgradeReadyAt;
 
     // --- Gap for upgrades ---
-    // [50]->[49] _signerChangeReadyAt (C6); [49]->[47] pendingUpgradeImpl+pendingUpgradeReadyAt (C2/C5).
-    uint256[47] private _gap;
+    // [50]->[49] _signerChangeReadyAt (C6); [49]->[47] pendingUpgradeImpl+pendingUpgradeReadyAt (C2/C5);
+    // [47]->[46] _proposalPoolId (M14).
+    uint256[46] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -113,7 +119,7 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
 
     // ============ Spending Proposals ============
 
-    /// @notice Propose a spending allocation from the treasury
+    /// @notice Propose a spending allocation from the default TREASURY_POOL_ID
     /// @param recipient The address that will receive the tokens
     /// @param amount The amount of tokens to spend
     /// @param purpose A description of the spending purpose
@@ -123,8 +129,34 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         uint256 amount,
         string calldata purpose
     ) external onlySigner returns (uint256 proposalId) {
+        return _proposeSpending(recipient, amount, purpose, TREASURY_POOL_ID);
+    }
+
+    /// @notice Propose a spending allocation from a specific pool (M14 multi-pool expansion)
+    /// @param recipient The address that will receive the tokens
+    /// @param amount The amount of tokens to spend
+    /// @param purpose A description of the spending purpose
+    /// @param poolId The FundIsolation pool to withdraw from
+    /// @return proposalId The ID of the created proposal
+    function proposeSpendingFrom(
+        address recipient,
+        uint256 amount,
+        string calldata purpose,
+        bytes32 poolId
+    ) external onlySigner returns (uint256 proposalId) {
+        return _proposeSpending(recipient, amount, purpose, poolId);
+    }
+
+    /// @dev Internal implementation shared by proposeSpending and proposeSpendingFrom.
+    function _proposeSpending(
+        address recipient,
+        uint256 amount,
+        string calldata purpose,
+        bytes32 poolId
+    ) internal returns (uint256 proposalId) {
         if (recipient == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
+        if (poolId == bytes32(0)) revert ZeroAmount(); // poolId must not be empty
 
         uint256 executeAfter = block.timestamp + TIMELOCK;
         uint256 expiresAt = executeAfter + EXECUTION_WINDOW;
@@ -141,6 +173,8 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         proposal.expiresAt = expiresAt;
         proposal.status = ProposalStatus.Pending;
         proposal.signatures.push(msg.sender);
+
+        _proposalPoolId[proposalId] = poolId;
 
         emit SpendingProposed(proposalId, recipient, amount, purpose, executeAfter);
     }
@@ -205,8 +239,10 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         proposal.status = ProposalStatus.Executed;
         currentYearSpent += proposal.amount;
 
-        // Interaction: withdraw from FundIsolation
-        IFundIsolation(fundIsolation).withdraw(TREASURY_POOL_ID, proposal.recipient, proposal.amount);
+        // Interaction: withdraw from FundIsolation using the stored pool
+        bytes32 poolId = _proposalPoolId[proposalId];
+        if (poolId == bytes32(0)) poolId = TREASURY_POOL_ID; // backward compat for pre-M14 proposals
+        IFundIsolation(fundIsolation).withdraw(poolId, proposal.recipient, proposal.amount);
 
         emit SpendingExecuted(proposalId);
     }

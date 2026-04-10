@@ -20,6 +20,10 @@ import {Constants} from "../../src/libraries/Constants.sol";
 contract DeployM1 is Script {
     // ============ Deployment State ============
 
+    /// @dev M13 fix: shared deployer allocation computed once in _distribute,
+    ///      reused in _registerPools to eliminate drift risk.
+    uint256 private _deployerAllocation;
+
     OPCToken public opcToken;
     ManualPriceOracle public priceOracle;
     FounderVesting public founderVesting;
@@ -58,6 +62,14 @@ contract DeployM1 is Script {
         vm.stopBroadcast();
 
         _logSummary();
+
+        // M13 post-run invariant: deployer must have zero OPC remaining.
+        // If Constants drift causes _distribute and _registerPools to disagree,
+        // the deployer would retain a non-zero balance — catch it here.
+        require(
+            opcToken.balanceOf(vm.addr(deployerKey)) == 0,
+            "DeployM1: deployer OPC balance is non-zero after pool registration"
+        );
     }
 
     // ============ Internal Deployment Helpers ============
@@ -186,8 +198,10 @@ contract DeployM1 is Script {
         amounts[0] = Constants.FOUNDER_ALLOCATION;
 
         recipients[1] = deployer;
-        amounts[1] = Constants.TREASURY_ALLOCATION + Constants.AIRDROP_ALLOCATION + Constants.PROMOTION_ALLOCATION
-            + Constants.MARKETING_ALLOCATION + Constants.LIQUIDITY_SEED_ALLOCATION + Constants.RESERVE_ALLOCATION;
+        _deployerAllocation = Constants.TREASURY_ALLOCATION + Constants.AIRDROP_ALLOCATION
+            + Constants.PROMOTION_ALLOCATION + Constants.MARKETING_ALLOCATION + Constants.LIQUIDITY_SEED_ALLOCATION
+            + Constants.RESERVE_ALLOCATION;
+        amounts[1] = _deployerAllocation;
 
         recipients[2] = address(liquidityVesting);
         amounts[2] = Constants.LIQUIDITY_VESTING_ALLOCATION;
@@ -202,19 +216,19 @@ contract DeployM1 is Script {
     // ============ Pool Registration ============
 
     function _registerPools(address /*deployer*/, address multisig) internal {
-        // Approve FundIsolation to pull all pool deposit tokens from deployer
-        uint256 totalDeposit = Constants.TREASURY_ALLOCATION + Constants.AIRDROP_ALLOCATION
-            + Constants.PROMOTION_ALLOCATION + Constants.MARKETING_ALLOCATION + Constants.LIQUIDITY_SEED_ALLOCATION
-            + Constants.RESERVE_ALLOCATION;
-        opcToken.approve(address(fundIsolation), totalDeposit);
+        // M13 fix: reuse _deployerAllocation computed in _distribute (no drift risk)
+        opcToken.approve(address(fundIsolation), _deployerAllocation);
 
         // 13. Register active pools with balances
+        // M14 fix: Growth_Promotion, Growth_Marketing, Reserve_Pool managers changed
+        // from multisig to Treasury so that spending requires propose/sign/timelock.
+        // Liquidity_Pool keeps multisig for fast LP seeding access.
         _registerPool("M1_Treasury", address(treasury), Constants.TREASURY_ALLOCATION);
         _registerPool("Growth_Airdrop", address(airdropVesting), Constants.AIRDROP_ALLOCATION);
-        _registerPool("Growth_Promotion", multisig, Constants.PROMOTION_ALLOCATION);
-        _registerPool("Growth_Marketing", multisig, Constants.MARKETING_ALLOCATION);
+        _registerPool("Growth_Promotion", address(treasury), Constants.PROMOTION_ALLOCATION);
+        _registerPool("Growth_Marketing", address(treasury), Constants.MARKETING_ALLOCATION);
         _registerPool("Liquidity_Pool", multisig, Constants.LIQUIDITY_SEED_ALLOCATION);
-        _registerPool("Reserve_Pool", multisig, Constants.RESERVE_ALLOCATION);
+        _registerPool("Reserve_Pool", address(treasury), Constants.RESERVE_ALLOCATION);
 
         // Placeholder pools for M3-M5 (zero balance)
         _registerPoolNoDeposit("M3_TaskEscrow", multisig);
