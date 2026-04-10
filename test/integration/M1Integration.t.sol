@@ -454,6 +454,7 @@ contract M1Integration is Test {
         assertTrue(transfer.communityVotePassed, "Community vote should be marked passed");
 
         // Step 3: Cannot execute before timelock
+        vm.prank(multisig);
         vm.expectRevert(
             abi.encodeWithSelector(IFundIsolation.TransferNotReady.selector, transfer.executeAfter, block.timestamp)
         );
@@ -462,7 +463,8 @@ contract M1Integration is Test {
         // Step 4: Warp past timelock
         vm.warp(transfer.executeAfter + 1);
 
-        // Step 5: Execute transfer
+        // Step 5: Execute transfer (M8 fix: onlyMultisig)
+        vm.prank(multisig);
         fundIsolation.executeCrossPoolTransfer(proposalId);
 
         // Step 6: Verify pool balances updated

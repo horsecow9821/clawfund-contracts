@@ -474,10 +474,46 @@ contract TreasuryTest is Test {
         treasury.resetAnnualBudget();
 
         assertEq(treasury.currentYearSpent(), 0);
-        // New budget based on remaining pool balance
-        uint256 remainingBalance = Constants.TREASURY_ALLOCATION - amount;
-        uint256 expectedNewBudget = remainingBalance * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        // M7 fix: budget is always based on totalAllocation, not pool balance
+        uint256 expectedNewBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
         assertEq(treasury.currentYearBudget(), expectedNewBudget);
+    }
+
+    // --- Red-team M7 / S3-F9 regression: resetAnnualBudget uses totalAllocation, not pool balance ---
+
+    /// @notice Depositing extra OPC into the Treasury pool must NOT inflate the annual budget.
+    /// @dev Before the M7 fix, resetAnnualBudget used IFundIsolation.getPoolBalance which
+    ///      anyone could inflate by depositing OPC. Now it uses the fixed totalAllocation.
+    function test_M7_resetAnnualBudget_notInflatedByDeposits() public {
+        uint256 expectedBudget = Constants.TREASURY_ALLOCATION * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+
+        // Verify initial budget matches
+        assertEq(treasury.currentYearBudget(), expectedBudget);
+
+        // Someone deposits extra OPC into the Treasury pool to try inflating the budget.
+        // Transfer tokens to alice first, then alice deposits.
+        uint256 extraDeposit = 100_000_000 * 1e18; // 100M extra
+        token.transfer(alice, extraDeposit);
+        vm.prank(alice);
+        token.approve(address(fundIsolation), extraDeposit);
+        vm.prank(alice);
+        fundIsolation.deposit(TREASURY_POOL_ID, extraDeposit);
+
+        // Pool balance is now 300M + 100M = 400M
+        assertEq(
+            fundIsolation.getPoolBalance(TREASURY_POOL_ID),
+            Constants.TREASURY_ALLOCATION + extraDeposit
+        );
+
+        // Advance 1 year and reset
+        vm.warp(treasury.yearStartTime() + 365 days);
+        treasury.resetAnnualBudget();
+
+        // Budget must still be based on 300M totalAllocation, NOT the 400M pool balance
+        assertEq(treasury.currentYearBudget(), expectedBudget);
+        // Verify it's NOT the inflated value
+        uint256 inflatedBudget = (Constants.TREASURY_ALLOCATION + extraDeposit) * Constants.MAX_ANNUAL_RELEASE_RATE / 10_000;
+        assertTrue(treasury.currentYearBudget() < inflatedBudget);
     }
 
     function test_annualBudget_revertsBeforeYearEnd() public {

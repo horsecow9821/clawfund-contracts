@@ -200,7 +200,7 @@ contract FundIsolationV2Test is Test {
         // Verify the transfer can still be executed post-upgrade.
         // (No additional warp needed — the upgrade's 72h timelock already
         // advanced us past the cross-pool transfer's 48h timelock.)
-        vm.prank(bob);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         assertEq(isolation.getPoolBalance(poolA), poolABalance - 50_000 * 1e18, "poolA post-execution mismatch");
@@ -238,6 +238,7 @@ contract FundIsolationV2Test is Test {
         isolation.markCommunityVotePassed(proposalId);
 
         vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         IFundIsolation.CrossPoolTransfer memory executed = isolation.getTransfer(proposalId);

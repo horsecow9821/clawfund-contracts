@@ -227,7 +227,10 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     // ============ Annual Budget ============
 
     /// @notice Reset the annual budget when a year has elapsed
-    /// @dev Callable by anyone. Resets currentYearSpent and recalculates budget from remaining pool balance.
+    /// @dev Callable by anyone. Resets currentYearSpent and recalculates budget from totalAllocation.
+    ///      Red-team M7 / S3-F9 fix: previously used IFundIsolation.getPoolBalance which could
+    ///      be inflated by anyone depositing OPC into the Treasury pool. Now uses the immutable
+    ///      totalAllocation set at initialize time (Constants.TREASURY_ALLOCATION = 300M OPC).
     function resetAnnualBudget() external {
         if (block.timestamp < yearStartTime + 365 days) {
             revert ProposalNotReady(yearStartTime + 365 days);
@@ -237,9 +240,8 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         currentYearSpent = 0;
         _yearNumber += 1;
 
-        // Recalculate budget from remaining FundIsolation pool balance
-        uint256 poolBalance = IFundIsolation(fundIsolation).getPoolBalance(TREASURY_POOL_ID);
-        currentYearBudget = poolBalance * MAX_ANNUAL_RELEASE_RATE / RATE_DENOMINATOR;
+        // Recalculate budget from fixed totalAllocation (not inflatable pool balance)
+        currentYearBudget = totalAllocation * MAX_ANNUAL_RELEASE_RATE / RATE_DENOMINATOR;
 
         emit AnnualBudgetReset(_yearNumber, currentYearBudget);
     }

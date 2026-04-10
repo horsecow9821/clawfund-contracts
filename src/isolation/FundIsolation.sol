@@ -107,15 +107,21 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     }
 
     /// @notice Deposit tokens into a pool. Anyone can deposit; caller must approve first.
+    /// @dev Red-team M9 / S3-F11 fix: previously credited `amount` before transfer, which
+    ///      overcounts for fee-on-transfer tokens. Now uses balance-before/after pattern.
+    ///      OPC is not fee-on-transfer, so actualReceived == amount in practice; this is
+    ///      defensive programming for future token compatibility.
     /// @param poolId The pool to deposit into
     /// @param amount The amount of tokens to deposit
     function deposit(bytes32 poolId, uint256 amount) external poolExists(poolId) {
         if (amount == 0) revert ZeroAmount();
 
-        _pools[poolId].balance += amount;
+        uint256 balanceBefore = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+        uint256 actualReceived = IERC20(token).balanceOf(address(this)) - balanceBefore;
+        _pools[poolId].balance += actualReceived;
 
-        emit PoolDeposit(poolId, msg.sender, amount);
+        emit PoolDeposit(poolId, msg.sender, actualReceived);
     }
 
     /// @notice Withdraw tokens from a pool. Only the pool manager can withdraw.
@@ -232,8 +238,10 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
 
     /// @notice Execute a cross-pool transfer after all three conditions are met.
     /// @dev Conditions: (1) timelock elapsed, (2) community vote passed, (3) within execution window
+    ///      Red-team M8 / S3-F10 fix: previously permissionless — anyone could front-run a cancel
+    ///      by calling execute first. Now restricted to onlyMultisig, matching the propose/cancel ACL.
     /// @param proposalId The proposal to execute
-    function executeCrossPoolTransfer(uint256 proposalId) external {
+    function executeCrossPoolTransfer(uint256 proposalId) external onlyMultisig {
         CrossPoolTransfer storage transfer = _transfers[proposalId];
 
         if (transfer.status == TransferStatus.Executed) revert TransferAlreadyExecuted(proposalId);

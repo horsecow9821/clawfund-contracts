@@ -288,11 +288,11 @@ contract FundIsolationTest is Test {
         // Step 3: Warp past timelock
         vm.warp(block.timestamp + TIMELOCK + 1);
 
-        // Step 4: Anyone executes
+        // Step 4: Multisig executes (M8 fix: onlyMultisig)
         uint256 poolABefore = isolation.getPoolBalance(poolA);
         uint256 poolBBefore = isolation.getPoolBalance(poolB);
 
-        vm.prank(bob);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         assertEq(isolation.getPoolBalance(poolA), poolABefore - transferAmount);
@@ -322,6 +322,7 @@ contract FundIsolationTest is Test {
 
         vm.expectEmit(true, false, false, true);
         emit IFundIsolation.CrossPoolTransferExecuted(0);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(0);
     }
 
@@ -335,6 +336,7 @@ contract FundIsolationTest is Test {
         isolation.markCommunityVotePassed(proposalId);
 
         // Don't warp, try to execute immediately
+        vm.prank(multisig);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IFundIsolation.TransferNotReady.selector, block.timestamp + TIMELOCK, block.timestamp
@@ -352,6 +354,7 @@ contract FundIsolationTest is Test {
         // Warp past timelock but don't mark vote
         vm.warp(block.timestamp + TIMELOCK + 1);
 
+        vm.prank(multisig);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.CommunityVoteNotPassed.selector, proposalId));
         isolation.executeCrossPoolTransfer(proposalId);
     }
@@ -369,6 +372,7 @@ contract FundIsolationTest is Test {
         vm.warp(block.timestamp + TIMELOCK + 72 hours + 1);
 
         IFundIsolation.CrossPoolTransfer memory transfer = isolation.getTransfer(proposalId);
+        vm.prank(multisig);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.TransferExpired.selector, transfer.expiresAt));
         isolation.executeCrossPoolTransfer(proposalId);
     }
@@ -387,9 +391,11 @@ contract FundIsolationTest is Test {
         vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         // Try again
+        vm.prank(multisig);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.TransferAlreadyExecuted.selector, proposalId));
         isolation.executeCrossPoolTransfer(proposalId);
     }
@@ -462,6 +468,7 @@ contract FundIsolationTest is Test {
         vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         vm.prank(multisig);
@@ -485,6 +492,7 @@ contract FundIsolationTest is Test {
 
         vm.warp(block.timestamp + TIMELOCK + 1);
 
+        vm.prank(multisig);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.TransferCancelled.selector, proposalId));
         isolation.executeCrossPoolTransfer(proposalId);
     }
@@ -682,6 +690,7 @@ contract FundIsolationTest is Test {
         vm.prank(governance);
         isolation.markCommunityVotePassed(proposalId);
         vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.prank(multisig);
         isolation.executeCrossPoolTransfer(proposalId);
 
         // Contract token balance should remain the same (bookkeeping only)
@@ -703,6 +712,7 @@ contract FundIsolationTest is Test {
         isolation.withdraw(poolA, alice, 900_000 * 1e18); // poolA now has 100k, less than 200k
 
         vm.warp(block.timestamp + TIMELOCK + 1);
+        vm.prank(multisig);
         vm.expectRevert(
             abi.encodeWithSelector(
                 IFundIsolation.InsufficientPoolBalance.selector,
@@ -712,6 +722,46 @@ contract FundIsolationTest is Test {
             )
         );
         isolation.executeCrossPoolTransfer(proposalId);
+    }
+
+    // --- Red-team M8 / S3-F10 regression: executeCrossPoolTransfer restricted to onlyMultisig ---
+
+    /// @notice A non-multisig caller must be rejected when calling executeCrossPoolTransfer.
+    /// @dev Before the M8 fix, executeCrossPoolTransfer was permissionless — anyone could
+    ///      front-run a cancel by calling execute first. Now only multisig can execute.
+    function test_M8_executeCrossPoolTransfer_revertsIfNotMultisig() public {
+        uint256 transferAmount = 50_000 * 1e18;
+
+        vm.prank(multisig);
+        uint256 proposalId = isolation.proposeCrossPoolTransfer(poolA, poolB, transferAmount);
+
+        vm.prank(governance);
+        isolation.markCommunityVotePassed(proposalId);
+
+        vm.warp(block.timestamp + TIMELOCK + 1);
+
+        // alice (non-multisig) tries to execute — must revert
+        vm.prank(alice);
+        vm.expectRevert(IFundIsolation.NotMultisig.selector);
+        isolation.executeCrossPoolTransfer(proposalId);
+
+        // bob (non-multisig) tries to execute — must revert
+        vm.prank(bob);
+        vm.expectRevert(IFundIsolation.NotMultisig.selector);
+        isolation.executeCrossPoolTransfer(proposalId);
+
+        // deployer (owner, not multisig) tries to execute — must revert
+        vm.expectRevert(IFundIsolation.NotMultisig.selector);
+        isolation.executeCrossPoolTransfer(proposalId);
+
+        // multisig succeeds
+        vm.prank(multisig);
+        isolation.executeCrossPoolTransfer(proposalId);
+
+        assertEq(
+            uint8(isolation.getTransfer(proposalId).status),
+            uint8(IFundIsolation.TransferStatus.Executed)
+        );
     }
 
     function test_cancelCrossPoolTransfer_revertsIfAlreadyCancelled() public {

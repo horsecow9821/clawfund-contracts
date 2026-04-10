@@ -565,6 +565,7 @@ contract M2Integration is Test {
         uint256 promoBefore = fundIsolation.getPoolBalance(PROMOTION_POOL_ID);
         uint256 marketBefore = fundIsolation.getPoolBalance(MARKETING_POOL_ID);
 
+        vm.prank(multisig);
         fundIsolation.executeCrossPoolTransfer(fiProposalId);
 
         assertEq(
