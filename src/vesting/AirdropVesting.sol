@@ -60,10 +60,21 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     ///         the same voter's count multiple times for the same governance round.
     mapping(address => mapping(bytes32 => bool)) private _voteRecorded;
 
+    // --- Freeze auto-expire (red-team M6 / S2-F9 fix) ---
+    /// @notice Timestamp when each account was frozen. 0 = not frozen.
+    ///         Auto-expires after MAX_FREEZE_DURATION. The AirdropAllocation.frozen
+    ///         field is kept for backward compat (view return) but this mapping is
+    ///         the authoritative check in checkTransfer / _isFrozen.
+    mapping(address => uint256) private _freezeTimestamp;
+
+    /// @notice Maximum duration a freeze can last before auto-expiring.
+    uint256 public constant MAX_FREEZE_DURATION = 30 days;
+
     // ============ Upgrade gap ============
     // [50]->[48] pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
     // [48]->[45] airdropMerkleRoot + hasClaimed mapping head + _voteRecorded mapping head (H3/H4).
-    uint256[45] private _gap;
+    // [45]->[44] _freezeTimestamp mapping head (M6).
+    uint256[44] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -236,6 +247,9 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     // ============ Management Functions ============
 
     /// @notice Freeze an airdrop account. Frozen accounts cannot transfer any tokens.
+    /// @dev Red-team M6 / S2-F9 fix: freeze now auto-expires after MAX_FREEZE_DURATION
+    ///      (30 days). A compromised freezeManager can grief, but the damage is
+    ///      time-bounded. Owner can re-freeze via governance proposal if truly sybil.
     /// @param account The account to freeze
     /// @param reason The reason for freezing (e.g. "sybil detected")
     function freezeAccount(address account, string calldata reason) external {
@@ -244,7 +258,8 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         AirdropAllocation storage alloc = _allocations[account];
         if (alloc.totalAmount == 0) revert NotAllocated(account);
 
-        alloc.frozen = true;
+        alloc.frozen = true; // backward compat (struct field for view)
+        _freezeTimestamp[account] = block.timestamp;
 
         emit TokensFrozen(account, alloc.totalAmount, reason);
     }
@@ -257,7 +272,17 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         AirdropAllocation storage alloc = _allocations[account];
         if (alloc.totalAmount == 0) revert NotAllocated(account);
 
-        alloc.frozen = false;
+        alloc.frozen = false; // backward compat
+        _freezeTimestamp[account] = 0;
+    }
+
+    /// @dev Check if an account is currently frozen (authoritative check).
+    ///      Auto-expires after MAX_FREEZE_DURATION from the freeze timestamp.
+    function _isFrozen(address account) internal view returns (bool) {
+        uint256 frozenAt = _freezeTimestamp[account];
+        if (frozenAt == 0) return false;
+        if (block.timestamp > frozenAt + MAX_FREEZE_DURATION) return false;
+        return true;
     }
 
     /// @notice Set the airdrop merkle root. Owner only, ONE-TIME operation.
@@ -323,8 +348,8 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         // Non-airdrop user: no restrictions
         if (alloc.totalAmount == 0) return true;
 
-        // Frozen account: all transfers blocked
-        if (alloc.frozen) return false;
+        // Frozen account: all transfers blocked (uses _isFrozen for auto-expire, M6 fix)
+        if (_isFrozen(from)) return false;
 
         // Compute live released amount from milestones
         uint256 released = _computeReleased(alloc);
@@ -377,7 +402,7 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         AirdropAllocation storage alloc = _allocations[account];
 
         if (alloc.totalAmount == 0) return true;
-        if (alloc.frozen) return false;
+        if (_isFrozen(account)) return false;
 
         uint256 released = _computeReleased(alloc);
         uint256 unreleased = alloc.totalAmount - released;

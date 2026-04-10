@@ -220,4 +220,21 @@ contract FounderVestingTest is Test {
         // Total allocation should remain constant (balance + released)
         assertEq(vesting.TOTAL_ALLOCATION(), ALLOCATION);
     }
+
+    /// @notice Red-team M4 / S2-F3: if external balance reduction makes
+    ///         vested < released, computeReleasable returns 0 (no revert).
+    function test_M4_computeReleasable_clampsToZero() public {
+        // Warp to 50% vested and release
+        vm.warp(block.timestamp + CLIFF + VESTING / 2);
+        vm.prank(beneficiary);
+        vesting.release();
+
+        // Now burn most of the vesting contract's balance externally.
+        // Use `deal` to reduce balance to simulate external drain.
+        uint256 remaining = token.balanceOf(address(vesting));
+        deal(address(token), address(vesting), remaining / 10, true);
+
+        // computeReleasable must return 0 (not revert with underflow).
+        assertEq(vesting.computeReleasable(), 0);
+    }
 }

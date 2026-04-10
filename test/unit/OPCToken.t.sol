@@ -394,4 +394,29 @@ contract OPCTokenTest is Test {
         (address[] memory recipients, uint256[] memory amounts) = _buildDistribution();
         token.distributeTo(recipients, amounts);
     }
+
+    /// @notice Red-team M3 / S1-F9: if AirdropVesting is bricked (reverts on
+    ///         checkTransfer), OPC transfers still work and emit an event.
+    function test_M3_transfer_succeedsIfAirdropVestingBricked() public {
+        _distribute();
+
+        // Deploy a bricked AirdropVesting (always reverts on checkTransfer).
+        BrickedAirdropVesting bricked = new BrickedAirdropVesting();
+        token.setAirdropVesting(address(bricked));
+
+        // Transfer should SUCCEED (fail-open) and emit AirdropVestingCallFailed.
+        vm.prank(alice);
+        vm.expectEmit(true, false, false, true);
+        emit IOPCToken.AirdropVestingCallFailed(alice, 100e18);
+        token.transfer(bob, 100e18);
+
+        assertEq(token.balanceOf(bob), 400_000_000 * 1e18 + 100e18);
+    }
+}
+
+/// @dev Mock AirdropVesting that always reverts on checkTransfer (M3 test)
+contract BrickedAirdropVesting {
+    function checkTransfer(address, uint256) external pure returns (bool) {
+        revert("bricked");
+    }
 }

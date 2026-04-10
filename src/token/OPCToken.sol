@@ -198,9 +198,24 @@ contract OPCToken is ERC20, IOPCToken {
             // A user must still be able to voluntarily pay fees that route through
             // burn address; the lock check above already prevents burning genuinely
             // locked/vested tokens.
+            //
+            // Red-team M3 / S1-F9 fix: use staticcall + fail-open to prevent a
+            // bricked/malicious AirdropVesting upgrade from permanently freezing
+            // ALL OPC transfers. If the call fails (revert, out-of-gas, garbage
+            // return), the transfer is ALLOWED and an event is emitted so
+            // off-chain monitors can detect the anomaly. Governance can then
+            // upgrade AirdropVesting to restore the check.
             if (to != Constants.BURN_ADDRESS && _airdropVesting != address(0)) {
-                bool allowed = IAirdropVesting(_airdropVesting).checkTransfer(from, value);
-                if (!allowed) revert TransferRestricted();
+                (bool success, bytes memory data) = _airdropVesting.staticcall(
+                    abi.encodeWithSelector(IAirdropVesting.checkTransfer.selector, from, value)
+                );
+                if (success && data.length >= 32) {
+                    bool allowed = abi.decode(data, (bool));
+                    if (!allowed) revert TransferRestricted();
+                } else {
+                    // Fail-open: AirdropVesting is bricked, allow transfer anyway.
+                    emit AirdropVestingCallFailed(from, value);
+                }
             }
         }
         super._update(from, to, value);

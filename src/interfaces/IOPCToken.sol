@@ -13,6 +13,9 @@ interface IOPCToken is IERC20 {
     event BurnManagerSet(address indexed burnManager);
     event AirdropVestingSet(address indexed airdropVesting);
     event DistributionCompleted(uint256 recipientCount, uint256 totalAmount);
+    // Red-team M3 / S1-F9: emitted when AirdropVesting.checkTransfer staticcall
+    // fails (brick mitigation: transfer is ALLOWED, event alerts monitors)
+    event AirdropVestingCallFailed(address indexed from, uint256 value);
 
     // ============ Errors ============
     error MintingAlreadyFinished();

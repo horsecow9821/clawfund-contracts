@@ -1048,4 +1048,42 @@ contract AirdropVestingTest is Test {
         // balance < unreleased, so isTransferable returns false
         assertFalse(airdropVesting.isTransferable(alice, 0));
     }
+
+    // ================================================================
+    // Red-team M6 / S2-F9 regression: freeze auto-expire
+    // ================================================================
+
+    /// @notice Red-team M6 / S2-F9: freeze auto-expires after MAX_FREEZE_DURATION.
+    function test_M6_freeze_autoExpires() public {
+        _claimAs(alice, 0);
+
+        vm.prank(freezeManager);
+        airdropVesting.freezeAccount(alice, "sybil test");
+
+        // Immediately after freeze: transfer blocked
+        uint256 instant = Constants.AIRDROP_TIER_0_AMOUNT * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+        assertFalse(airdropVesting.checkTransfer(alice, instant));
+
+        // Warp past MAX_FREEZE_DURATION (30 days)
+        vm.warp(block.timestamp + 30 days + 1);
+
+        // Now checkTransfer should return true (auto-expired)
+        assertTrue(airdropVesting.checkTransfer(alice, instant));
+    }
+
+    /// @notice Red-team M6 / S2-F9: manual unfreeze still works before auto-expire.
+    function test_M6_manualUnfreeze_beforeAutoExpire() public {
+        _claimAs(alice, 0);
+
+        vm.prank(freezeManager);
+        airdropVesting.freezeAccount(alice, "sybil test");
+
+        // Manually unfreeze after 5 days (before auto-expire)
+        vm.warp(block.timestamp + 5 days);
+        vm.prank(freezeManager);
+        airdropVesting.unfreezeAccount(alice);
+
+        uint256 instant = Constants.AIRDROP_TIER_0_AMOUNT * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
+        assertTrue(airdropVesting.checkTransfer(alice, instant));
+    }
 }

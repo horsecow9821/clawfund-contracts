@@ -63,6 +63,11 @@ contract FounderVesting is IFounderVesting {
             vested = (totalAllocation * elapsed) / vestingDuration;
         }
 
+        // Red-team M4 / S2-F3 fix: if the contract's token balance was
+        // externally reduced (e.g., burn), totalAllocation could shrink
+        // such that vested < released. Clamp to 0 rather than underflow
+        // revert — the tokens are gone, nothing more can be released.
+        if (vested <= released) return 0;
         return vested - released;
     }
 

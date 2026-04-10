@@ -79,6 +79,9 @@ contract LiquidityVesting is ILiquidityVesting {
             vested = (totalAllocation * elapsed) / _vestingDuration;
         }
 
+        // Red-team M4 / S2-F3 fix: clamp to 0 if external balance reduction
+        // caused vested < released (prevents underflow revert → DoS).
+        if (vested <= released) return 0;
         return vested - released;
     }
 
