@@ -2802,6 +2802,9 @@ contract GovernanceTest is Test {
         assertTrue(governance.isProposalTarget(targetToRemove));
 
         // Now create a proposal to remove it
+        // M11: warp past proposal cooldown before creating second proposal
+        vm.warp(block.timestamp + 7 days + 1);
+
         bytes memory removeCallData = abi.encodeCall(IGovernance.removeProposalTarget, (targetToRemove));
 
         vm.prank(agents[0]);
@@ -3157,7 +3160,7 @@ contract GovernanceTest is Test {
         governance.emergencyPause();
 
         vm.prank(nonOwner);
-        vm.expectRevert(); // OwnableUnauthorizedAccount
+        vm.expectRevert(IGovernance.NotAuthorized.selector);
         governance.unpause();
     }
 
@@ -3327,6 +3330,236 @@ contract GovernanceTest is Test {
         vm.prank(agent2);
         vm.expectRevert(IGovernance.NotOwnerOrGateway.selector);
         freshGov.registerAgent(agent3);
+    }
+
+    // ============ M10: unpause auto-lift after 72h Tests ============
+
+    function test_M10_unpause_ownerCanUnpauseImmediately() public {
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+        assertTrue(governance.paused());
+
+        // Owner can unpause immediately (no 72h wait)
+        governance.unpause();
+        assertFalse(governance.paused());
+    }
+
+    function test_M10_unpause_anyoneAfter72h() public {
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+        assertTrue(governance.paused());
+
+        // Warp past 72 hours
+        vm.warp(block.timestamp + 72 hours);
+
+        // Anyone can unpause after 72h
+        vm.prank(nonOwner);
+        governance.unpause();
+        assertFalse(governance.paused());
+    }
+
+    function test_M10_unpause_revertsNonOwnerBefore72h() public {
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+        assertTrue(governance.paused());
+
+        // Warp 71 hours (still before 72h)
+        vm.warp(block.timestamp + 71 hours);
+
+        // Non-owner cannot unpause before 72h
+        vm.prank(nonOwner);
+        vm.expectRevert(IGovernance.NotAuthorized.selector);
+        governance.unpause();
+
+        // Still paused
+        assertTrue(governance.paused());
+    }
+
+    function test_M10_unpause_autoLiftPreservesTimelineCompensation() public {
+        // Create an active round and a proposal to verify compensation
+        _registerAndEnableAgent(agent1);
+        bytes32 roundId = _createStandardRound();
+
+        IGovernance.VotingRound memory roundBefore = governance.getRound(roundId);
+        uint256 origScreeningEnd = roundBefore.screeningEnd;
+
+        // Emergency pause
+        vm.prank(maintainerMultisig);
+        governance.emergencyPause();
+
+        // Warp past 72 hours
+        uint256 pauseDuration = 73 hours;
+        vm.warp(block.timestamp + pauseDuration);
+
+        // Anyone can unpause via auto-lift
+        vm.prank(nonOwner);
+        governance.unpause();
+
+        // Verify timeline compensation was applied
+        IGovernance.VotingRound memory roundAfter = governance.getRound(roundId);
+        assertEq(roundAfter.screeningEnd, origScreeningEnd + pauseDuration);
+    }
+
+    // ============ M11: createProposal cooldown + max active Tests ============
+
+    function test_M11_createProposal_cooldown() public {
+        address[] memory agents = _setupProposalAgents(5, 60000);
+
+        // First proposal succeeds
+        vm.prank(agents[0]);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Proposal 1",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_t1")))
+        );
+
+        // Second proposal within 7 days reverts
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.ProposalCooldown.selector);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Proposal 2",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_t2")))
+        );
+
+        // After 7 days, second proposal succeeds
+        vm.warp(block.timestamp + 7 days);
+        vm.prank(agents[0]);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Proposal 2 after cooldown",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_t2b")))
+        );
+    }
+
+    function test_M11_createProposal_maxActive() public {
+        address[] memory agents = _setupProposalAgents(5, 61000);
+
+        // Create 3 proposals (maximum allowed)
+        for (uint256 i = 0; i < 3; i++) {
+            vm.warp(block.timestamp + 7 days + 1);
+            vm.prank(agents[0]);
+            governance.createProposal(
+                IGovernance.ProposalType.ParameterChange,
+                "Proposal",
+                address(governance),
+                abi.encodeCall(IGovernance.addProposalTarget, (address(uint160(70000 + i))))
+            );
+        }
+
+        // 4th proposal reverts (max active reached)
+        vm.warp(block.timestamp + 7 days + 1);
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.TooManyActiveProposals.selector);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Proposal 4",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_t4")))
+        );
+    }
+
+    function test_M11_activeCountDecreasesOnFinalize() public {
+        address[] memory agents = _setupProposalAgents(5, 62000);
+
+        // Create a proposal
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Finalize test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_fin")))
+        );
+
+        // Vote on it and finalize
+        _voteOnProposal(proposalId, agents, 5);
+
+        IGovernance.Proposal memory p = governance.getProposal(proposalId);
+        vm.warp(p.revealEnd);
+        governance.finalizeProposal(proposalId);
+
+        // After finalize, agent can create more proposals (active count decreased)
+        vm.warp(block.timestamp + 7 days + 1);
+        vm.prank(agents[0]);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "After finalize",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_fin2")))
+        );
+    }
+
+    function test_M11_activeCountDecreasesOnCancel() public {
+        address[] memory agents = _setupProposalAgents(5, 63000);
+
+        // Create a proposal
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ContractUpgrade,
+            "Cancel test",
+            address(governance),
+            abi.encodeWithSelector(bytes4(0x3659cfe6), makeAddr("newImpl"))
+        );
+
+        // Cancel it
+        vm.prank(agents[0]);
+        governance.cancelProposal(proposalId);
+
+        // After cancel, agent can create more proposals (active count decreased)
+        vm.warp(block.timestamp + 7 days + 1);
+        vm.prank(agents[0]);
+        governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "After cancel",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_can2")))
+        );
+    }
+
+    // ============ M12: setter whitelist sync Tests ============
+
+    function test_M12_setAirdropVesting_syncsWhitelist() public {
+        // Verify initial whitelist state
+        assertTrue(governance.isProposalTarget(airdropVesting));
+
+        // Set new AirdropVesting address
+        address newAV = makeAddr("newAirdropVesting_M12");
+        governance.setAirdropVesting(newAV);
+
+        // Old address should be removed from whitelist
+        assertFalse(governance.isProposalTarget(airdropVesting));
+        // New address should be in whitelist
+        assertTrue(governance.isProposalTarget(newAV));
+    }
+
+    function test_M12_setFundIsolation_syncsWhitelist() public {
+        // Verify initial whitelist state
+        assertTrue(governance.isProposalTarget(fundIsolation));
+
+        // Set new FundIsolation address
+        address newFI = makeAddr("newFundIsolation_M12");
+        governance.setFundIsolation(newFI);
+
+        // Old address should be removed from whitelist
+        assertFalse(governance.isProposalTarget(fundIsolation));
+        // New address should be in whitelist
+        assertTrue(governance.isProposalTarget(newFI));
+    }
+
+    function test_M12_setAirdropVesting_doubleRotation() public {
+        address first = makeAddr("av_first");
+        address second = makeAddr("av_second");
+
+        governance.setAirdropVesting(first);
+        assertFalse(governance.isProposalTarget(airdropVesting));
+        assertTrue(governance.isProposalTarget(first));
+
+        governance.setAirdropVesting(second);
+        assertFalse(governance.isProposalTarget(first));
+        assertTrue(governance.isProposalTarget(second));
     }
 }
 

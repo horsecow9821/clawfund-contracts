@@ -50,6 +50,15 @@ contract Governance is
     uint256 public constant PROPOSAL_COMMIT_DURATION = Constants.PROPOSAL_COMMIT_DURATION;
     uint256 public constant PROPOSAL_REVEAL_DURATION = Constants.PROPOSAL_REVEAL_DURATION;
 
+    /// @notice M10: Auto-lift pause after 72 hours if not explicitly unpaused
+    uint256 public constant PAUSE_AUTO_LIFT_DURATION = 72 hours;
+
+    /// @notice M11: Per-agent cooldown between proposals (7 days)
+    uint256 public constant PROPOSAL_COOLDOWN = 7 days;
+
+    /// @notice M11: Maximum active proposals per agent
+    uint256 public constant MAX_ACTIVE_PROPOSALS_PER_AGENT = 3;
+
     // ============ Storage ============
 
     address public airdropVesting;
@@ -118,9 +127,13 @@ contract Governance is
     // Pending upgrade target (set by executeProposal, consumed by _authorizeUpgrade)
     address private _pendingUpgradeTarget;
 
+    // M11: Per-agent proposal rate limiting
+    mapping(address => uint256) private _lastProposalTime;
+    mapping(address => uint256) private _activeProposalCount;
+
     // ============ Storage Gap ============
 
-    uint256[21] private __gap;
+    uint256[19] private __gap;
 
     // ============ Constructor ============
 
@@ -311,15 +324,25 @@ contract Governance is
 
     /// @notice Set the AirdropVesting contract address
     /// @param _airdropVesting New AirdropVesting contract address
+    /// @dev M12 fix: syncs proposal target whitelist (removes old, adds new)
     function setAirdropVesting(address _airdropVesting) external onlyOwner {
         if (_airdropVesting == address(0)) revert ZeroAddress();
+        if (airdropVesting != address(0)) {
+            _proposalTargetWhitelist[airdropVesting] = false;
+        }
+        _proposalTargetWhitelist[_airdropVesting] = true;
         airdropVesting = _airdropVesting;
     }
 
     /// @notice Set the FundIsolation contract address
     /// @param _fundIsolation New FundIsolation contract address
+    /// @dev M12 fix: syncs proposal target whitelist (removes old, adds new)
     function setFundIsolation(address _fundIsolation) external onlyOwner {
         if (_fundIsolation == address(0)) revert ZeroAddress();
+        if (fundIsolation != address(0)) {
+            _proposalTargetWhitelist[fundIsolation] = false;
+        }
+        _proposalTargetWhitelist[_fundIsolation] = true;
         fundIsolation = _fundIsolation;
     }
 
@@ -701,10 +724,19 @@ contract Governance is
         address target,
         bytes calldata callData
     ) external whenNotPaused returns (uint256 proposalId) {
+        address sender = _msgSender();
         {
-            AgentInfo storage info = _agents[_msgSender()];
+            AgentInfo storage info = _agents[sender];
             if (!info.registered) revert NotRegistered();
             if (!info.votingEnabled) revert VotingNotEnabled();
+        }
+
+        // M11: Per-agent cooldown and active proposal cap
+        if (_lastProposalTime[sender] != 0 && block.timestamp < _lastProposalTime[sender] + PROPOSAL_COOLDOWN) {
+            revert ProposalCooldown();
+        }
+        if (_activeProposalCount[sender] >= MAX_ACTIVE_PROPOSALS_PER_AGENT) {
+            revert TooManyActiveProposals();
         }
 
         // Target whitelist check
@@ -725,6 +757,10 @@ contract Governance is
             }
         }
 
+        // M11: Record cooldown and increment active count
+        _lastProposalTime[sender] = block.timestamp;
+        _activeProposalCount[sender] += 1;
+
         // Allocate proposal ID
         proposalId = _proposalCount;
         unchecked { ++_proposalCount; }
@@ -732,7 +768,7 @@ contract Governance is
         Proposal storage p = _proposals[proposalId];
         p.id = proposalId;
         p.proposalType = proposalType;
-        p.proposer = _msgSender();
+        p.proposer = sender;
         p.description = description;
         p.callData = callData;
         p.target = target;
@@ -754,7 +790,7 @@ contract Governance is
 
         _activeProposalIds.push(proposalId);
 
-        emit ProposalCreated(proposalId, proposalType, _msgSender());
+        emit ProposalCreated(proposalId, proposalType, sender);
     }
 
     /// @notice Submit encrypted proposal vote (commit)
@@ -861,6 +897,7 @@ contract Governance is
                 // Quorum met but supermajority not reached → Rejected
                 p.status = ProposalStatus.Rejected;
                 _removeActiveProposal(proposalId);
+                _decreaseActiveCount(p.proposer);
                 emit ProposalFinalized(proposalId, ProposalStatus.Rejected);
                 return;
             }
@@ -879,6 +916,7 @@ contract Governance is
         }
 
         _removeActiveProposal(proposalId);
+        _decreaseActiveCount(p.proposer);
     }
 
     /// @notice Execute a passed proposal after timelock
@@ -922,6 +960,7 @@ contract Governance is
 
         // Set status to Executed before external call (CEI pattern)
         p.status = ProposalStatus.Executed;
+        _decreaseActiveCount(p.proposer);
 
         // Execute the call
         (bool success, ) = p.target.call(p.callData);
@@ -945,6 +984,7 @@ contract Governance is
 
         p.status = ProposalStatus.Cancelled;
         _removeActiveProposal(proposalId);
+        _decreaseActiveCount(p.proposer);
 
         emit ProposalCancelled(proposalId, sender);
     }
@@ -1022,10 +1062,17 @@ contract Governance is
         emit EmergencyPaused(_msgSender());
     }
 
-    /// @notice Unpause — only callable by owner after community ratification
-    /// @dev Compensates all active round and proposal timelines by the paused duration.
-    ///      Extends deadlines so participants don't lose voting windows due to pause.
-    function unpause() external onlyOwner {
+    /// @notice Unpause — owner can unpause anytime; anyone can unpause after 72h auto-lift
+    /// @dev M10 fix: two paths — (1) owner immediate unpause, (2) anyone after PAUSE_AUTO_LIFT_DURATION.
+    ///      Both paths compensate all active round and proposal timelines by the paused duration.
+    function unpause() external {
+        // M10: Owner can unpause anytime; anyone else must wait for auto-lift
+        if (_msgSender() != owner()) {
+            if (_pauseStartedAt == 0 || block.timestamp < _pauseStartedAt + PAUSE_AUTO_LIFT_DURATION) {
+                revert NotAuthorized();
+            }
+        }
+
         uint256 pausedDuration = block.timestamp - _pauseStartedAt;
 
         // Compensate active round timelines
@@ -1279,6 +1326,14 @@ contract Governance is
                 return;
             }
             unchecked { ++i; }
+        }
+    }
+
+    /// @dev M11: Decrease a proposer's active proposal count
+    /// @param proposer Address of the proposal creator
+    function _decreaseActiveCount(address proposer) internal {
+        if (_activeProposalCount[proposer] > 0) {
+            unchecked { --_activeProposalCount[proposer]; }
         }
     }
 

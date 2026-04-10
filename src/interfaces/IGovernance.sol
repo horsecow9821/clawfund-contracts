@@ -178,6 +178,9 @@ interface IGovernance {
     error ProposalNotFinalized();
     error UnauthorizedUpgrade();
     error InsufficientUpgradeTimelock();
+    error NotAuthorized();
+    error ProposalCooldown();
+    error TooManyActiveProposals();
 
     // ============ Agent 管理 ============
 
