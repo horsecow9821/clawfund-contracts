@@ -23,6 +23,8 @@ interface IBurnManager {
     error InvalidRates();
     error ZeroAddress();
     error FeeRouterAlreadySet();
+    // Red-team M1 / S1-F5: setGovernance one-time guard
+    error GovernanceAlreadySet();
     // UUPS upgrade timelock (C2/C5)
     error UpgradeNotScheduled();
     error UpgradeImplementationMismatch(address expected, address got);

@@ -720,6 +720,13 @@ contract AirdropVestingTest is Test {
         airdropVesting.setFundIsolation(makeAddr("newFI"));
     }
 
+    /// @notice Red-team M5 / S2-F4: setFundIsolation is one-time.
+    function test_M5_setFundIsolation_revertsIfAlreadySet() public {
+        // fundIsolation was already set in setUp()
+        vm.expectRevert(IAirdropVesting.FundIsolationAlreadySet.selector);
+        airdropVesting.setFundIsolation(makeAddr("maliciousFI"));
+    }
+
     function test_freezeAccount_emitsEvent() public {
         _claimAs(alice, 0);
 

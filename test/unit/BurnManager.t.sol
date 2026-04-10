@@ -183,6 +183,13 @@ contract BurnManagerTest is Test {
         burnManager.setGovernance(address(0));
     }
 
+    /// @notice Red-team M1 / S1-F5: setGovernance is one-time.
+    function test_M1_setGovernance_revertsIfAlreadySet() public {
+        burnManager.setGovernance(governance);
+        vm.expectRevert(IBurnManager.GovernanceAlreadySet.selector);
+        burnManager.setGovernance(makeAddr("other"));
+    }
+
     function test_updateThresholds_onlyGovernance() public {
         burnManager.setGovernance(governance);
         uint256[5] memory thresholds = [uint256(900e24), 700e24, 500e24, 200e24, 0];
@@ -203,6 +210,28 @@ contract BurnManagerTest is Test {
 
         vm.prank(governance);
         vm.expectRevert(IBurnManager.InvalidRates.selector);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    /// @notice Red-team M2 / S1-F6: rate > RATE_DENOMINATOR causes underflow DoS.
+    function test_M2_updateThresholds_rejectsRateAboveDenominator() public {
+        burnManager.setGovernance(governance);
+        uint256[5] memory thresholds = [uint256(900e24), 700e24, 500e24, 200e24, 0];
+        // rate[0] = 20000 (200%) → burnAmount > feeAmount → underflow
+        uint256[5] memory rates = [uint256(20000), 400, 150, 80, 10];
+
+        vm.prank(governance);
+        vm.expectRevert(IBurnManager.InvalidRates.selector);
+        burnManager.updateThresholds(thresholds, rates);
+    }
+
+    /// @notice Red-team M2 / S1-F6: rate exactly at RATE_DENOMINATOR (100%) is allowed.
+    function test_M2_updateThresholds_rateAtDenominatorAllowed() public {
+        burnManager.setGovernance(governance);
+        uint256[5] memory thresholds = [uint256(900e24), 700e24, 500e24, 200e24, 0];
+        uint256[5] memory rates = [uint256(10000), 5000, 2500, 1000, 500]; // 100% max
+
+        vm.prank(governance);
         burnManager.updateThresholds(thresholds, rates);
     }
 

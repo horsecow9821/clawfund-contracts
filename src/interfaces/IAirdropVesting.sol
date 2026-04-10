@@ -19,6 +19,8 @@ interface IAirdropVesting {
     event UpgradeCancelled(address indexed oldPendingImpl);
     // Red-team H3 / S2-F1: merkle airdrop whitelist
     event AirdropMerkleRootSet(bytes32 indexed merkleRoot);
+    // Red-team M5 / S2-F4: setFundIsolation one-time
+    event FundIsolationSet(address indexed fundIsolation);
 
     // ============ Errors ============
     error AlreadyAllocated(address recipient);
@@ -41,6 +43,8 @@ interface IAirdropVesting {
     error InvalidMerkleProof();
     // Red-team H4 / S2-F8: voteOracle per-proposal dedup
     error VoteAlreadyRecorded(address voter, bytes32 proposalId);
+    // Red-team M5 / S2-F4: setFundIsolation one-time guard
+    error FundIsolationAlreadySet();
 
     // ============ Enums ============
     enum ReleasePhase {

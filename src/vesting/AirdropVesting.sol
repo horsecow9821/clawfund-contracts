@@ -297,12 +297,17 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         emit FreezeManagerUpdated(oldManager, _freezeManager);
     }
 
-    /// @notice Set the FundIsolation contract address. Owner only.
+    /// @notice Set the FundIsolation contract address. Owner only, one-time setter.
+    /// @dev Red-team M5 / S2-F4 fix: post-deploy rug risk — owner could redirect
+    ///      claimAirdrop to a malicious FundIsolation that silently no-ops the withdraw.
+    ///      Now reverts if already set. Re-pointing requires a UUPS upgrade.
     /// @param _fundIsolation The FundIsolation contract address
     function setFundIsolation(address _fundIsolation) external onlyOwner {
         if (_fundIsolation == address(0)) revert ZeroAddress();
+        if (fundIsolation != address(0)) revert FundIsolationAlreadySet();
 
         fundIsolation = _fundIsolation;
+        emit FundIsolationSet(_fundIsolation);
     }
 
     // ============ Transfer Hook ============

@@ -122,9 +122,12 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
             }
         }
 
-        // Validate all rates >= MIN_BURN_RATE
+        // Validate all rates: MIN_BURN_RATE <= rate <= RATE_DENOMINATOR
+        // Red-team M2 / S1-F6 fix: without the upper bound, a rate > 10_000
+        // causes burnAmount > feeAmount → underflow → permanent DoS of the
+        // burn path. A rate of 10_000 (100%) burns the entire feeAmount.
         for (uint256 i; i < 5;) {
-            if (rates[i] < MIN_BURN_RATE) revert InvalidRates();
+            if (rates[i] < MIN_BURN_RATE || rates[i] > RATE_DENOMINATOR) revert InvalidRates();
             unchecked {
                 ++i;
             }
@@ -141,9 +144,12 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     }
 
     /// @notice Set governance contract address (owner only, one-time setter)
+    /// @dev Red-team M1 / S1-F5 fix: NatSpec said "one-time" but code had no guard.
+    ///      Now a second call reverts with GovernanceAlreadySet.
     /// @param _governance The governance contract address
     function setGovernance(address _governance) external onlyOwner {
         if (_governance == address(0)) revert ZeroAddress();
+        if (governance != address(0)) revert GovernanceAlreadySet();
         governance = _governance;
         emit GovernanceSet(_governance);
     }
