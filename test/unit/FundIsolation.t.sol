@@ -556,25 +556,34 @@ contract FundIsolationTest is Test {
         isolation.updateTimelock(72 hours);
     }
 
-    // ============ Pool Manager Update ============
+    // ============ Pool Manager Update — ALL IMMUTABLE (R2 RC1 fix) ============
 
-    // Red-team S3-F1 (C3) regression: updatePoolManager is now onlyGovernance.
+    // Red-team R2 RC1 / S2-F1: ALL pool managers are now immutable after registration.
+    // Previously only TREASURY_POOL_ID was protected; non-treasury pools could be
+    // hijacked via low-threshold governance proposals (sybil drain of ~150M OPC).
 
-    function test_updatePoolManager_worksFromGovernance() public {
-        address newManager = makeAddr("newManager");
-        vm.expectEmit(true, false, false, true);
-        emit IFundIsolation.ManagerUpdated(poolA, managerA, newManager);
+    function test_RC1_updatePoolManager_revertsForAllPools() public {
+        // Any pool, including non-Treasury pools, must now revert.
         vm.prank(governance);
-        isolation.updatePoolManager(poolA, newManager);
+        vm.expectRevert(abi.encodeWithSelector(IFundIsolation.PoolManagerImmutable.selector, poolA));
+        isolation.updatePoolManager(poolA, makeAddr("newManager"));
 
+        // Manager unchanged.
         IFundIsolation.Pool memory pool = isolation.getPool(poolA);
-        assertEq(pool.manager, newManager);
+        assertEq(pool.manager, managerA);
     }
 
-    function test_updatePoolManager_revertsIfOwner() public {
-        // Owner (this contract) must NOT be able to rotate a pool manager.
-        vm.expectRevert(IFundIsolation.NotAuthorized.selector);
-        isolation.updatePoolManager(poolA, alice);
+    function test_RC1_updatePoolManager_revertsForTreasuryPool() public {
+        bytes32 treasuryPoolId = keccak256("M1_Treasury");
+        address treasuryPlaceholder = makeAddr("treasuryPlaceholder");
+        isolation.registerPool(treasuryPoolId, "M1_Treasury", treasuryPlaceholder);
+
+        vm.prank(governance);
+        vm.expectRevert(abi.encodeWithSelector(IFundIsolation.PoolManagerImmutable.selector, treasuryPoolId));
+        isolation.updatePoolManager(treasuryPoolId, makeAddr("evil"));
+
+        IFundIsolation.Pool memory pool = isolation.getPool(treasuryPoolId);
+        assertEq(pool.manager, treasuryPlaceholder);
     }
 
     function test_updatePoolManager_revertsIfNotGovernance() public {
@@ -583,40 +592,11 @@ contract FundIsolationTest is Test {
         isolation.updatePoolManager(poolA, alice);
     }
 
-    function test_updatePoolManager_revertsZeroAddress() public {
-        vm.prank(governance);
-        vm.expectRevert(IFundIsolation.ZeroAddress.selector);
-        isolation.updatePoolManager(poolA, address(0));
-    }
-
     function test_updatePoolManager_revertsPoolNotFound() public {
         bytes32 fakePool = keccak256(abi.encodePacked("Fake"));
         vm.prank(governance);
         vm.expectRevert(abi.encodeWithSelector(IFundIsolation.PoolNotFound.selector, fakePool));
         isolation.updatePoolManager(fakePool, managerA);
-    }
-
-    // --- Red-team H8 / S3-F8 regression: Treasury pool manager immutable ---
-
-    /// @notice The Treasury pool manager is permanently fixed at whatever
-    ///         address was passed to registerPool. Even governance (with all
-    ///         timelocks satisfied) cannot rotate it. This removes the
-    ///         privilege-cliff where a single compromised governance key
-    ///         could brick all ecosystem spending.
-    function test_H8_updatePoolManager_revertsForTreasuryPool() public {
-        // Register the Treasury pool with a placeholder Treasury manager.
-        bytes32 treasuryPoolId = keccak256("M1_Treasury");
-        address treasuryPlaceholder = makeAddr("treasuryPlaceholder");
-        isolation.registerPool(treasuryPoolId, "M1_Treasury", treasuryPlaceholder);
-
-        // Even as the live governance contract, rotation must revert.
-        vm.prank(governance);
-        vm.expectRevert(IFundIsolation.TreasuryPoolManagerImmutable.selector);
-        isolation.updatePoolManager(treasuryPoolId, makeAddr("evil"));
-
-        // Manager is unchanged.
-        IFundIsolation.Pool memory pool = isolation.getPool(treasuryPoolId);
-        assertEq(pool.manager, treasuryPlaceholder);
     }
 
     /// @notice Verify the compile-time constant matches the runtime value.

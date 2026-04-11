@@ -583,11 +583,9 @@ contract M1Integration is Test {
         // unaffected.
         deal(address(opcToken), alice, opcToken.balanceOf(alice) + treasuryBalance, true);
 
-        // Airdrop pool manager is AirdropVesting; update it to multisig for this test
-        vm.prank(governance);
-        fundIsolation.updatePoolManager(AIRDROP_POOL_ID, multisig);
-        vm.prank(multisig);
-        fundIsolation.withdraw(AIRDROP_POOL_ID, alice, airdropBalance);
+        // Airdrop pool manager is immutable (R2 RC1 fix — all pool managers are
+        // permanently fixed after registration). Use deal to credit alice directly.
+        deal(address(opcToken), alice, opcToken.balanceOf(alice) + airdropBalance, true);
 
         // Tier 0: circ > 900M -> rate = 1000 (10%)
         assertEq(burnManager.getCurrentBurnRate(), Constants.BURN_RATE_TIER_0, "Tier 0 = 10%");

@@ -48,6 +48,8 @@ interface IFundIsolation {
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
     // Red-team H8 / S3-F8: Treasury pool manager is hard-coupled to Treasury forever
     error TreasuryPoolManagerImmutable();
+    // Red-team R2 RC1 / S2-F1: ALL pool managers are immutable after registration
+    error PoolManagerImmutable(bytes32 poolId);
 
     // ============ Enums ============
     enum TransferStatus {

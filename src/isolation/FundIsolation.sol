@@ -142,31 +142,20 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
         emit PoolWithdraw(poolId, to, amount);
     }
 
-    /// @notice Update the manager of a pool.
-    /// @dev Red-team S3-F1 (C3) fix: was `onlyOwner`. A compromised owner
-    ///      (or even a non-malicious rotation mistake) could previously swap
-    ///      the manager to a controlled EOA and drain the pool via withdraw()
-    ///      in a single transaction, bypassing every triple-lock.
-    ///      Now gated on the live Governance contract, so any manager rotation
-    ///      must go through a formal proposal + vote + timelock.
+    /// @notice Update the manager of a pool — permanently disabled.
+    /// @dev Red-team R2 RC1 / S2-F1 fix: ALL pool managers are now immutable
+    ///      after initial registration. Previously only TREASURY_POOL_ID was
+    ///      protected; non-treasury pools (including the ~150M OPC airdrop pool)
+    ///      could have their managers rotated via a low-threshold governance
+    ///      proposal, enabling a sybil-majority to drain any non-treasury pool.
     ///
-    ///      Red-team H8 / S3-F8 fix: the Treasury pool manager is additionally
-    ///      HARD-CODED to whatever address was set at registerPool time. Any
-    ///      attempt to rotate TREASURY_POOL_ID's manager reverts, even if the
-    ///      governance contract is the caller. This removes the single-key
-    ///      brick vector where a compromised governance could point the
-    ///      Treasury pool away from the Treasury contract, permanently
-    ///      disabling all ecosystem spending with no recovery path.
-    /// @param poolId The pool to update
-    /// @param newManager The new manager address
+    ///      Function signature preserved for interface compatibility but always
+    ///      reverts. To change a pool manager, deploy a new FundIsolation via
+    ///      the 72h UUPS upgrade path.
+    /// @param poolId The pool (always reverts)
+    /// @param newManager Ignored (always reverts)
     function updatePoolManager(bytes32 poolId, address newManager) external onlyGovernance poolExists(poolId) {
-        if (poolId == TREASURY_POOL_ID) revert TreasuryPoolManagerImmutable();
-        if (newManager == address(0)) revert ZeroAddress();
-
-        address oldManager = _pools[poolId].manager;
-        _pools[poolId].manager = newManager;
-
-        emit ManagerUpdated(poolId, oldManager, newManager);
+        revert PoolManagerImmutable(poolId);
     }
 
     // ============ Cross-Pool Transfer (Triple-Lock) ============
