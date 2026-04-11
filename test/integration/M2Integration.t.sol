@@ -193,7 +193,7 @@ contract M2Integration is Test {
         // STEP 4: M1 <-> M2 linkage
         // =====================================================
 
-        governance.setIdentityGateway(address(gateway));
+        governance.initIdentityGateway(address(gateway));
         airdropVesting.setVoteOracle(address(governance));
         burnManager.setGovernance(address(governance));
         fundIsolation.setGovernance(address(governance));
@@ -592,8 +592,11 @@ contract M2Integration is Test {
         // Deploy a fresh gateway with verifier = 0xBEEF
         IdentityGateway gw = new IdentityGateway(address(governance), gwVerifier, gwOwner);
 
-        // Set this gateway on governance (deployer is owner)
-        governance.setIdentityGateway(address(gw));
+        // Rotate gateway via admin timelock (R2 RC2 pattern)
+        bytes4 sel = bytes4(0x0ef1adcd);
+        governance.scheduleAdminChange(sel, address(gw));
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, address(gw));
 
         address agent1 = makeAddr("gw_agent1");
         address agent2 = makeAddr("gw_agent2");

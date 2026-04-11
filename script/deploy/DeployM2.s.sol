@@ -76,7 +76,7 @@ contract DeployM2 is Script {
         console.log("  To:", fundIsolationProxy);
         console.log("  NewImpl:", address(fundIsolationV2));
         console.log("");
-        console.log("TX 2: Governance.setIdentityGateway(gateway)");
+        console.log("TX 2: Governance.initIdentityGateway(gateway) [first-time, instant]");
         console.log("  To:", address(govProxy));
         console.log("  Gateway:", address(gateway));
         console.log("");

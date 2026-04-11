@@ -48,8 +48,8 @@ contract GovernanceTest is Test {
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
         governance = Governance(address(proxy));
 
-        // Set identity gateway for gateway-based registration tests
-        governance.setIdentityGateway(identityGateway);
+        // Set identity gateway for gateway-based registration tests (first-time init)
+        governance.initIdentityGateway(identityGateway);
     }
 
     // ============ Initialize Tests ============
@@ -263,90 +263,132 @@ contract GovernanceTest is Test {
         assertEq(info.totalVotes, 0);
     }
 
-    // ============ setIdentityGateway Tests ============
+    // ============ R2 RC2: Admin Setter Timelock Tests ============
 
-    function test_setIdentityGateway_byOwner_succeeds() public {
-        address newGateway = makeAddr("newGateway");
-        governance.setIdentityGateway(newGateway);
-        assertEq(governance.identityGateway(), newGateway);
+    function test_RC2_initIdentityGateway_revertsIfAlreadySet() public {
+        // identityGateway was set in setUp via initIdentityGateway
+        vm.expectRevert(IGovernance.AlreadyInitialized.selector);
+        governance.initIdentityGateway(makeAddr("other"));
     }
 
-    function test_setIdentityGateway_byNonOwner_reverts() public {
+    function test_RC2_scheduleAdminChange_setIdentityGateway() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
+        address newGw = makeAddr("newGateway");
+
+        governance.scheduleAdminChange(sel, newGw);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newGw);
+
+        assertEq(governance.identityGateway(), newGw);
+    }
+
+    function test_RC2_scheduleAdminChange_setAirdropVesting() public {
+        bytes4 sel = bytes4(0x1e392c6f);
+        address newAV = makeAddr("newAV");
+
+        governance.scheduleAdminChange(sel, newAV);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newAV);
+
+        assertEq(governance.airdropVesting(), newAV);
+    }
+
+    function test_RC2_scheduleAdminChange_setFundIsolation() public {
+        bytes4 sel = bytes4(0xa59dda13);
+        address newFI = makeAddr("newFI");
+
+        governance.scheduleAdminChange(sel, newFI);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newFI);
+
+        assertEq(governance.fundIsolation(), newFI);
+    }
+
+    function test_RC2_scheduleAdminChange_setMaintainerMultisig() public {
+        bytes4 sel = bytes4(0xf613e6be);
+        address newMs = makeAddr("newMs");
+
+        governance.scheduleAdminChange(sel, newMs);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newMs);
+
+        assertEq(governance.maintainerMultisig(), newMs);
+    }
+
+    function test_RC2_executeAdminChange_revertsBeforeDelay() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
+        address newGw = makeAddr("newGw");
+
+        governance.scheduleAdminChange(sel, newGw);
+        vm.warp(block.timestamp + 47 hours);
+        vm.expectRevert(abi.encodeWithSelector(IGovernance.AdminChangeNotReady.selector, block.timestamp + 1 hours));
+        governance.executeAdminChange(sel, newGw);
+    }
+
+    function test_RC2_executeAdminChange_revertsAfterExpiry() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
+        address newGw = makeAddr("newGw");
+
+        governance.scheduleAdminChange(sel, newGw);
+        vm.warp(block.timestamp + 48 hours + 48 hours + 1);
+        vm.expectRevert(IGovernance.AdminChangeExpired.selector);
+        governance.executeAdminChange(sel, newGw);
+    }
+
+    function test_RC2_cancelAdminChange() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
+        address newGw = makeAddr("newGw");
+
+        governance.scheduleAdminChange(sel, newGw);
+        governance.cancelAdminChange(sel, newGw);
+
+        vm.warp(block.timestamp + 48 hours);
+        vm.expectRevert(IGovernance.NoPendingAdminChange.selector);
+        governance.executeAdminChange(sel, newGw);
+    }
+
+    function test_RC2_scheduleAdminChange_revertsZeroAddress() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
+        vm.expectRevert(IGovernance.ZeroAddress.selector);
+        governance.scheduleAdminChange(sel, address(0));
+    }
+
+    function test_RC2_scheduleAdminChange_revertsInvalidSelector() public {
+        vm.expectRevert(IGovernance.InvalidSelector.selector);
+        governance.scheduleAdminChange(bytes4(0xdeadbeef), makeAddr("x"));
+    }
+
+    function test_RC2_scheduleAdminChange_revertsNonOwner() public {
+        bytes4 sel = bytes4(0x0ef1adcd);
         vm.prank(nonOwner);
         vm.expectRevert();
-        governance.setIdentityGateway(makeAddr("newGateway"));
+        governance.scheduleAdminChange(sel, makeAddr("x"));
     }
 
-    function test_setIdentityGateway_reverts_zeroAddress() public {
-        vm.expectRevert(IGovernance.ZeroAddress.selector);
-        governance.setIdentityGateway(address(0));
+    function test_RC2_whitelistSync_airdropVesting() public {
+        bytes4 sel = bytes4(0x1e392c6f);
+        address newAV = makeAddr("newAV");
+
+        governance.scheduleAdminChange(sel, newAV);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newAV);
+
+        // newAV should be whitelisted
+        assertTrue(governance.isProposalTargetWhitelisted(newAV));
+        // old airdropVesting should be removed from whitelist
+        assertFalse(governance.isProposalTargetWhitelisted(airdropVesting));
     }
 
-    // ============ External Contract Setters ============
+    function test_RC2_whitelistSync_fundIsolation() public {
+        bytes4 sel = bytes4(0xa59dda13);
+        address newFI = makeAddr("newFI");
 
-    function test_setAirdropVesting_byOwner_succeeds() public {
-        address newAddr = makeAddr("newAirdropVesting");
-        governance.setAirdropVesting(newAddr);
-        assertEq(governance.airdropVesting(), newAddr);
-    }
+        governance.scheduleAdminChange(sel, newFI);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newFI);
 
-    function test_setAirdropVesting_reverts_zeroAddress() public {
-        vm.expectRevert(IGovernance.ZeroAddress.selector);
-        governance.setAirdropVesting(address(0));
-    }
-
-    function test_setAirdropVesting_byNonOwner_reverts() public {
-        vm.prank(nonOwner);
-        vm.expectRevert();
-        governance.setAirdropVesting(makeAddr("x"));
-    }
-
-    function test_setFundIsolation_byOwner_succeeds() public {
-        address newAddr = makeAddr("newFundIsolation");
-        governance.setFundIsolation(newAddr);
-        assertEq(governance.fundIsolation(), newAddr);
-    }
-
-    function test_setFundIsolation_reverts_zeroAddress() public {
-        vm.expectRevert(IGovernance.ZeroAddress.selector);
-        governance.setFundIsolation(address(0));
-    }
-
-    function test_setMaintainerMultisig_byOwner_succeeds() public {
-        address newAddr = makeAddr("newMultisig");
-        governance.setMaintainerMultisig(newAddr);
-        assertEq(governance.maintainerMultisig(), newAddr);
-    }
-
-    function test_setMaintainerMultisig_reverts_zeroAddress() public {
-        vm.expectRevert(IGovernance.ZeroAddress.selector);
-        governance.setMaintainerMultisig(address(0));
-    }
-
-    // ============ Red-team S4-F2 regression ============
-
-    /// @notice Any random address calling an onlyOwner admin path must revert.
-    /// @dev Previously, ERC-2771 allowed a compromised trusted forwarder to append
-    ///      owner() to calldata and impersonate the owner. After removing ERC-2771,
-    ///      onlyOwner now uses msg.sender directly (via the default ContextUpgradeable).
-    function test_onlyOwnerGuards_useRawMsgSender_afterErc2771Removal() public {
-        address attacker = makeAddr("attacker");
-
-        vm.prank(attacker);
-        vm.expectRevert();
-        governance.setMaintainerMultisig(attacker);
-
-        vm.prank(attacker);
-        vm.expectRevert();
-        governance.setIdentityGateway(attacker);
-
-        vm.prank(attacker);
-        vm.expectRevert();
-        governance.setAirdropVesting(attacker);
-
-        vm.prank(attacker);
-        vm.expectRevert();
-        governance.setFundIsolation(attacker);
+        assertTrue(governance.isProposalTargetWhitelisted(newFI));
+        assertFalse(governance.isProposalTargetWhitelisted(fundIsolation));
     }
 
     // ============ UUPS Tests ============
@@ -3519,45 +3561,48 @@ contract GovernanceTest is Test {
         );
     }
 
-    // ============ M12: setter whitelist sync Tests ============
+    // ============ M12: setter whitelist sync Tests (updated for RC2 timelock) ============
 
     function test_M12_setAirdropVesting_syncsWhitelist() public {
-        // Verify initial whitelist state
         assertTrue(governance.isProposalTarget(airdropVesting));
 
-        // Set new AirdropVesting address
+        bytes4 sel = bytes4(0x1e392c6f);
         address newAV = makeAddr("newAirdropVesting_M12");
-        governance.setAirdropVesting(newAV);
+        governance.scheduleAdminChange(sel, newAV);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newAV);
 
-        // Old address should be removed from whitelist
         assertFalse(governance.isProposalTarget(airdropVesting));
-        // New address should be in whitelist
         assertTrue(governance.isProposalTarget(newAV));
     }
 
     function test_M12_setFundIsolation_syncsWhitelist() public {
-        // Verify initial whitelist state
         assertTrue(governance.isProposalTarget(fundIsolation));
 
-        // Set new FundIsolation address
+        bytes4 sel = bytes4(0xa59dda13);
         address newFI = makeAddr("newFundIsolation_M12");
-        governance.setFundIsolation(newFI);
+        governance.scheduleAdminChange(sel, newFI);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, newFI);
 
-        // Old address should be removed from whitelist
         assertFalse(governance.isProposalTarget(fundIsolation));
-        // New address should be in whitelist
         assertTrue(governance.isProposalTarget(newFI));
     }
 
     function test_M12_setAirdropVesting_doubleRotation() public {
+        bytes4 sel = bytes4(0x1e392c6f);
         address first = makeAddr("av_first");
         address second = makeAddr("av_second");
 
-        governance.setAirdropVesting(first);
+        governance.scheduleAdminChange(sel, first);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, first);
         assertFalse(governance.isProposalTarget(airdropVesting));
         assertTrue(governance.isProposalTarget(first));
 
-        governance.setAirdropVesting(second);
+        governance.scheduleAdminChange(sel, second);
+        vm.warp(block.timestamp + 48 hours);
+        governance.executeAdminChange(sel, second);
         assertFalse(governance.isProposalTarget(first));
         assertTrue(governance.isProposalTarget(second));
     }

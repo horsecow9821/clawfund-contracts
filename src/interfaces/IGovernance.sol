@@ -124,6 +124,10 @@ interface IGovernance {
     // --- 紧急事件 ---
     event EmergencyPaused(address indexed triggeredBy);
     event EmergencyUnpaused(address indexed triggeredBy);
+    // Red-team R2 RC2: admin change lifecycle events
+    event AdminChangeScheduled(bytes4 indexed selector, address indexed newAddress, uint256 readyAt);
+    event AdminChangeExecuted(bytes4 indexed selector, address indexed oldAddress, address indexed newAddress);
+    event AdminChangeCancelled(bytes4 indexed selector, address indexed pendingAddress);
 
     // ============ Errors ============
 
@@ -181,6 +185,12 @@ interface IGovernance {
     error NotAuthorized();
     error ProposalCooldown();
     error TooManyActiveProposals();
+    // Red-team R2 RC2: admin change timelock errors
+    error NoPendingAdminChange();
+    error AdminChangeNotReady(uint256 readyAt);
+    error AdminChangeExpired();
+    error AlreadyInitialized();
+    error InvalidSelector();
 
     // ============ Agent 管理 ============
 
@@ -457,8 +467,9 @@ interface IGovernance {
     function maintainerMultisig() external view returns (address);
     function identityGateway() external view returns (address);
 
-    function setAirdropVesting(address _airdropVesting) external;
-    function setFundIsolation(address _fundIsolation) external;
-    function setMaintainerMultisig(address _multisig) external;
-    function setIdentityGateway(address _gateway) external;
+    // R2 RC2: admin setters replaced by schedule/execute timelock
+    function initIdentityGateway(address _gateway) external;
+    function scheduleAdminChange(bytes4 selector, address newAddress) external;
+    function executeAdminChange(bytes4 selector, address newAddress) external;
+    function cancelAdminChange(bytes4 selector, address newAddress) external;
 }

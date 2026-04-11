@@ -52,8 +52,8 @@ contract IdentityGatewayTest is Test {
         // Deploy IdentityGateway
         gateway = new IdentityGateway(address(governance), verifier, gatewayOwner);
 
-        // Register gateway in Governance
-        governance.setIdentityGateway(address(gateway));
+        // Register gateway in Governance (first-time init)
+        governance.initIdentityGateway(address(gateway));
     }
 
     // ============ Constructor Tests ============

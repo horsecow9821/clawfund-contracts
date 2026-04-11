@@ -59,6 +59,15 @@ contract Governance is
     /// @notice M11: Maximum active proposals per agent
     uint256 public constant MAX_ACTIVE_PROPOSALS_PER_AGENT = 3;
 
+    /// @notice R2 RC2: 48h delay for admin setter changes (schedule → execute)
+    uint256 public constant ADMIN_CHANGE_DELAY = 48 hours;
+
+    // R2 RC2: precomputed selectors to save bytecode (used in validate + apply)
+    bytes4 private constant _SEL_IGW = 0x0ef1adcd; // setIdentityGateway(address)
+    bytes4 private constant _SEL_AV  = 0x1e392c6f; // setAirdropVesting(address)
+    bytes4 private constant _SEL_FI  = 0xa59dda13; // setFundIsolation(address)
+    bytes4 private constant _SEL_MS  = 0xf613e6be; // setMaintainerMultisig(address)
+
     // ============ Storage ============
 
     address public airdropVesting;
@@ -131,9 +140,12 @@ contract Governance is
     mapping(address => uint256) private _lastProposalTime;
     mapping(address => uint256) private _activeProposalCount;
 
-    // ============ Storage Gap ============
+    /// @notice R2 RC2: generic admin change schedule. Key = keccak256(selector, newAddress).
+    mapping(bytes32 => uint256) private _adminSchedule;
 
-    uint256[19] private __gap;
+    // ============ Storage Gap ============
+    // [19] -> [18] for _adminSchedule (R2 RC2)
+    uint256[18] private __gap;
 
     // ============ Constructor ============
 
@@ -313,44 +325,85 @@ contract Governance is
         return _votingCount;
     }
 
-    // ============ External Contract Setters (External) ============
+    // ============ Admin Setters — 48h Timelock (R2 RC2 fix) ============
+    //
+    // Red-team R2 RC2 / S3-F1: all 4 admin setters were instant, enabling
+    // silent protocol takeover via a compromised owner key. Now they follow
+    // a generic schedule → 48h wait → execute pattern. First-time init of
+    // identityGateway is still instant (deploy-time circular dependency).
 
-    /// @notice Set the identity gateway address
-    /// @param _gateway New identity gateway address
-    function setIdentityGateway(address _gateway) external onlyOwner {
+    /// @notice First-time identity gateway initialization (deploy flow only).
+    /// @param _gateway The IdentityGateway address
+    function initIdentityGateway(address _gateway) external onlyOwner {
+        if (identityGateway != address(0)) revert AlreadyInitialized();
         if (_gateway == address(0)) revert ZeroAddress();
         identityGateway = _gateway;
+        emit AdminChangeExecuted(this.initIdentityGateway.selector, address(0), _gateway);
     }
 
-    /// @notice Set the AirdropVesting contract address
-    /// @param _airdropVesting New AirdropVesting contract address
-    /// @dev M12 fix: syncs proposal target whitelist (removes old, adds new)
-    function setAirdropVesting(address _airdropVesting) external onlyOwner {
-        if (_airdropVesting == address(0)) revert ZeroAddress();
-        if (airdropVesting != address(0)) {
-            _proposalTargetWhitelist[airdropVesting] = false;
+    /// @notice Schedule an admin address change. Must wait ADMIN_CHANGE_DELAY before executing.
+    /// @param selector The setter selector (e.g., this.setIdentityGateway.selector)
+    /// @param newAddress The new admin address
+    function scheduleAdminChange(bytes4 selector, address newAddress) external onlyOwner {
+        if (newAddress == address(0)) revert ZeroAddress();
+        _validateAdminSelector(selector);
+        bytes32 key = keccak256(abi.encodePacked(selector, newAddress));
+        _adminSchedule[key] = block.timestamp + ADMIN_CHANGE_DELAY;
+        emit AdminChangeScheduled(selector, newAddress, block.timestamp + ADMIN_CHANGE_DELAY);
+    }
+
+    /// @notice Execute a previously scheduled admin address change.
+    /// @param selector The setter selector
+    /// @param newAddress The new admin address (must match scheduled)
+    function executeAdminChange(bytes4 selector, address newAddress) external onlyOwner {
+        bytes32 key = keccak256(abi.encodePacked(selector, newAddress));
+        uint256 readyAt = _adminSchedule[key];
+        if (readyAt == 0) revert NoPendingAdminChange();
+        if (block.timestamp < readyAt) revert AdminChangeNotReady(readyAt);
+        if (block.timestamp > readyAt + ADMIN_CHANGE_DELAY) revert AdminChangeExpired();
+        delete _adminSchedule[key];
+
+        _applyAdminChange(selector, newAddress);
+    }
+
+    /// @notice Cancel a previously scheduled admin address change.
+    /// @param selector The setter selector
+    /// @param newAddress The scheduled address to cancel
+    function cancelAdminChange(bytes4 selector, address newAddress) external onlyOwner {
+        bytes32 key = keccak256(abi.encodePacked(selector, newAddress));
+        if (_adminSchedule[key] == 0) revert NoPendingAdminChange();
+        delete _adminSchedule[key];
+        emit AdminChangeCancelled(selector, newAddress);
+    }
+
+    /// @dev Validate that the selector is one of the 4 allowed admin setters.
+    function _validateAdminSelector(bytes4 s) internal pure {
+        if (s != _SEL_IGW && s != _SEL_AV && s != _SEL_FI && s != _SEL_MS) {
+            revert InvalidSelector();
         }
-        _proposalTargetWhitelist[_airdropVesting] = true;
-        airdropVesting = _airdropVesting;
     }
 
-    /// @notice Set the FundIsolation contract address
-    /// @param _fundIsolation New FundIsolation contract address
-    /// @dev M12 fix: syncs proposal target whitelist (removes old, adds new)
-    function setFundIsolation(address _fundIsolation) external onlyOwner {
-        if (_fundIsolation == address(0)) revert ZeroAddress();
-        if (fundIsolation != address(0)) {
-            _proposalTargetWhitelist[fundIsolation] = false;
+    /// @dev Apply the admin change based on selector. Handles whitelist sync.
+    function _applyAdminChange(bytes4 s, address n) internal {
+        address old;
+        if (s == _SEL_IGW) {
+            old = identityGateway;
+            identityGateway = n;
+        } else if (s == _SEL_AV) {
+            old = airdropVesting;
+            if (old != address(0)) _proposalTargetWhitelist[old] = false;
+            _proposalTargetWhitelist[n] = true;
+            airdropVesting = n;
+        } else if (s == _SEL_FI) {
+            old = fundIsolation;
+            if (old != address(0)) _proposalTargetWhitelist[old] = false;
+            _proposalTargetWhitelist[n] = true;
+            fundIsolation = n;
+        } else {
+            old = maintainerMultisig;
+            maintainerMultisig = n;
         }
-        _proposalTargetWhitelist[_fundIsolation] = true;
-        fundIsolation = _fundIsolation;
-    }
-
-    /// @notice Set the maintainer multisig address
-    /// @param _multisig New maintainer multisig address
-    function setMaintainerMultisig(address _multisig) external onlyOwner {
-        if (_multisig == address(0)) revert ZeroAddress();
-        maintainerMultisig = _multisig;
+        emit AdminChangeExecuted(s, old, n);
     }
 
     // ============ Voting Round Management (External) ============
