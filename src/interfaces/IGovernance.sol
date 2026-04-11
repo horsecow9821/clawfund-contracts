@@ -451,23 +451,8 @@ interface IGovernance {
     /// @notice 注册冷却期（默认 7 天）
     function REGISTRATION_COOLDOWN() external view returns (uint256);
 
-    /// @notice 参与不足延期时长（默认 24 小时）
-    function EXTENSION_PERIOD() external view returns (uint256);
-
-    /// @notice 最大延期次数（默认 2）
-    function MAX_EXTENSIONS() external view returns (uint256);
-
-    /// @notice 第一轮筛选选出的标的数量（默认 5）
-    function TOP_N() external view returns (uint256);
-
-    /// @notice 标的名称最大长度（默认 32 字节）
-    function MAX_ASSET_NAME_LENGTH() external view returns (uint256);
-
-    /// @notice 单轮最大唯一标的数量（防 tallyScreening gas 爆炸，默认 200）
-    function MAX_UNIQUE_ASSETS() external view returns (uint256);
-
-    /// @notice 仓位建议上限（万分比，默认 10000 = 100%）
-    function MAX_POSITION_BPS() external view returns (uint256);
+    // EXTENSION_PERIOD, MAX_EXTENSIONS, TOP_N, MAX_ASSET_NAME_LENGTH,
+    // MAX_UNIQUE_ASSETS, MAX_POSITION_BPS: internal constants (use Constants.sol)
 
     // ============ 外部合约引用 ============
 

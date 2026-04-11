@@ -35,13 +35,14 @@ contract Governance is
     uint256 public constant QUORUM_BPS = Constants.QUORUM_BPS;
     uint256 public constant UPGRADE_QUORUM_BPS = Constants.UPGRADE_QUORUM_BPS;
     uint256 public constant SUPERMAJORITY_BPS = Constants.SUPERMAJORITY_BPS;
-    uint256 public constant EXTENSION_PERIOD = Constants.EXTENSION_PERIOD;
-    uint256 public constant MAX_EXTENSIONS = Constants.MAX_EXTENSIONS;
-    uint256 public constant TOP_N = Constants.TOP_N;
-    uint256 public constant MAX_ASSET_NAME_LENGTH = Constants.MAX_ASSET_NAME_LENGTH;
-    uint256 public constant MAX_UNIQUE_ASSETS = Constants.MAX_UNIQUE_ASSETS;
-    uint256 public constant MAX_POSITION_BPS = Constants.MAX_POSITION_BPS;
-    uint256 public constant BASIS_POINTS = Constants.BASIS_POINTS;
+    // Bytecode optimization: internal constants (no getter needed; use Constants.sol directly)
+    uint256 internal constant EXTENSION_PERIOD = Constants.EXTENSION_PERIOD;
+    uint256 internal constant MAX_EXTENSIONS = Constants.MAX_EXTENSIONS;
+    uint256 internal constant TOP_N = Constants.TOP_N;
+    uint256 internal constant MAX_ASSET_NAME_LENGTH = Constants.MAX_ASSET_NAME_LENGTH;
+    uint256 internal constant MAX_UNIQUE_ASSETS = Constants.MAX_UNIQUE_ASSETS;
+    uint256 internal constant MAX_POSITION_BPS = Constants.MAX_POSITION_BPS;
+    uint256 internal constant BASIS_POINTS = Constants.BASIS_POINTS;
     uint256 public constant PARAM_CHANGE_TIMELOCK = Constants.PARAM_CHANGE_TIMELOCK;
     uint256 public constant CONTRACT_UPGRADE_TIMELOCK = Constants.CONTRACT_UPGRADE_TIMELOCK;
     uint256 public constant CROSS_POOL_TRANSFER_TIMELOCK = Constants.CROSS_POOL_TRANSFER_TIMELOCK;
