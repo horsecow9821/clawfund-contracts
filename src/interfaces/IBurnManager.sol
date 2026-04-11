@@ -29,6 +29,8 @@ interface IBurnManager {
     error UpgradeNotScheduled();
     error UpgradeImplementationMismatch(address expected, address got);
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
+    // RH1: upgrade execution window — stale pending upgrades cannot be executed
+    error UpgradeExpired();
 
     // ============ Structs ============
     struct BurnTier {

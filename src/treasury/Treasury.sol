@@ -51,6 +51,10 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     // --- UUPS upgrade timelock (red-team C2/C5 fix) ---
     /// @notice 72h delay between scheduling a new implementation and executing the upgrade.
     uint256 public constant UPGRADE_DELAY = 72 hours;
+    /// @notice 48h window after readyAt during which the upgrade must be executed.
+    ///         Separate from EXECUTION_WINDOW (which governs spending proposals).
+    ///         After this window the pending upgrade is considered stale and reverts (RH1 fix).
+    uint256 public constant UPGRADE_EXECUTION_WINDOW = 48 hours;
     /// @notice Pending implementation queued via scheduleUpgrade.
     address public pendingUpgradeImpl;
     /// @notice Earliest block.timestamp at which the pending upgrade may execute.
@@ -473,13 +477,18 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
         emit UpgradeCancelled(oldPending);
     }
 
-    /// @notice UUPS upgrade authorization (enforces 72h timelock).
+    /// @notice UUPS upgrade authorization (enforces 72h timelock and 48h execution window).
+    /// @dev RH1 fix: adds upper-bound check so a stale pending upgrade cannot be
+    ///      executed months later, bypassing the 72h monitoring window.
     function _authorizeUpgrade(address newImplementation) internal override onlyOwner {
         address pending = pendingUpgradeImpl;
         if (pending == address(0)) revert UpgradeNotScheduled();
         if (pending != newImplementation) revert UpgradeImplementationMismatch(pending, newImplementation);
         if (block.timestamp < pendingUpgradeReadyAt) {
             revert UpgradeNotReady(pendingUpgradeReadyAt, block.timestamp);
+        }
+        if (block.timestamp > pendingUpgradeReadyAt + UPGRADE_EXECUTION_WINDOW) {
+            revert UpgradeExpired();
         }
         pendingUpgradeImpl = address(0);
         pendingUpgradeReadyAt = 0;

@@ -1020,5 +1020,36 @@ contract TreasuryTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ITreasury.AnnualBudgetExceeded.selector, 1, 2));
         treasury.executeSpending(pid2);
     }
+
+    // --- RH1: UUPS upgrade execution window tests ---
+
+    /// @notice RH1: schedule upgrade, warp past readyAt + UPGRADE_EXECUTION_WINDOW → revert UpgradeExpired
+    function test_RH1_upgradeExpired_reverts() public {
+        Treasury newImpl = new Treasury();
+        treasury.scheduleUpgrade(address(newImpl));
+        // Warp past the full execution window: UPGRADE_DELAY + UPGRADE_EXECUTION_WINDOW + 1
+        vm.warp(block.timestamp + treasury.UPGRADE_DELAY() + treasury.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.expectRevert(ITreasury.UpgradeExpired.selector);
+        treasury.upgradeToAndCall(address(newImpl), "");
+    }
+
+    /// @notice RH1: schedule upgrade, warp to readyAt + 1 → upgrade succeeds
+    function test_RH1_upgradeWithinWindow_succeeds() public {
+        Treasury newImpl = new Treasury();
+        treasury.scheduleUpgrade(address(newImpl));
+        // Warp to exactly readyAt + 1 (within execution window)
+        vm.warp(block.timestamp + treasury.UPGRADE_DELAY() + 1);
+        treasury.upgradeToAndCall(address(newImpl), "");
+    }
+
+    /// @notice RH1: schedule upgrade, warp to readyAt + UPGRADE_EXECUTION_WINDOW + 1 → revert UpgradeExpired
+    function test_RH1_upgradeAfterWindow_reverts() public {
+        Treasury newImpl = new Treasury();
+        treasury.scheduleUpgrade(address(newImpl));
+        // Warp to exactly one second past the execution window end
+        vm.warp(block.timestamp + treasury.UPGRADE_DELAY() + treasury.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.expectRevert(ITreasury.UpgradeExpired.selector);
+        treasury.upgradeToAndCall(address(newImpl), "");
+    }
 }
 
