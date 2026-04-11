@@ -1112,4 +1112,35 @@ contract AirdropVestingTest is Test {
         uint256 instant = Constants.AIRDROP_TIER_0_AMOUNT * Constants.AIRDROP_INSTANT_RELEASE / Constants.BASIS_POINTS;
         assertTrue(airdropVesting.checkTransfer(alice, instant));
     }
+
+    // --- RH1: UUPS upgrade execution window tests ---
+
+    /// @notice RH1: schedule upgrade, warp past readyAt + UPGRADE_EXECUTION_WINDOW → revert UpgradeExpired
+    function test_RH1_upgradeExpired_reverts() public {
+        AirdropVesting newImpl = new AirdropVesting();
+        airdropVesting.scheduleUpgrade(address(newImpl));
+        // Warp past the full execution window: UPGRADE_DELAY + UPGRADE_EXECUTION_WINDOW + 1
+        vm.warp(block.timestamp + airdropVesting.UPGRADE_DELAY() + airdropVesting.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.expectRevert(IAirdropVesting.UpgradeExpired.selector);
+        airdropVesting.upgradeToAndCall(address(newImpl), "");
+    }
+
+    /// @notice RH1: schedule upgrade, warp to readyAt + 1 → upgrade succeeds
+    function test_RH1_upgradeWithinWindow_succeeds() public {
+        AirdropVesting newImpl = new AirdropVesting();
+        airdropVesting.scheduleUpgrade(address(newImpl));
+        // Warp to exactly readyAt + 1 (within execution window)
+        vm.warp(block.timestamp + airdropVesting.UPGRADE_DELAY() + 1);
+        airdropVesting.upgradeToAndCall(address(newImpl), "");
+    }
+
+    /// @notice RH1: schedule upgrade, warp to readyAt + UPGRADE_EXECUTION_WINDOW + 1 → revert UpgradeExpired
+    function test_RH1_upgradeAfterWindow_reverts() public {
+        AirdropVesting newImpl = new AirdropVesting();
+        airdropVesting.scheduleUpgrade(address(newImpl));
+        // Warp to exactly one second past the execution window end
+        vm.warp(block.timestamp + airdropVesting.UPGRADE_DELAY() + airdropVesting.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.expectRevert(IAirdropVesting.UpgradeExpired.selector);
+        airdropVesting.upgradeToAndCall(address(newImpl), "");
+    }
 }

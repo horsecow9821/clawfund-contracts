@@ -29,6 +29,9 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     // --- UUPS upgrade timelock (red-team C2/S2-F2 + C5/S3-F3 fix) ---
     /// @notice 72h delay between scheduling a new implementation and executing the upgrade.
     uint256 public constant UPGRADE_DELAY = 72 hours;
+    /// @notice 48h window after readyAt during which the upgrade must be executed.
+    ///         After this window the pending upgrade is considered stale and reverts (RH1 fix).
+    uint256 public constant UPGRADE_EXECUTION_WINDOW = 48 hours;
     /// @notice Pending implementation queued via scheduleUpgrade. Consumed by _authorizeUpgrade.
     address public pendingUpgradeImpl;
     /// @notice Earliest block.timestamp at which the pending upgrade may execute.
@@ -189,7 +192,9 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
         emit UpgradeCancelled(oldPending);
     }
 
-    /// @notice UUPS upgrade authorization (enforces timelock).
+    /// @notice UUPS upgrade authorization (enforces timelock and execution window).
+    /// @dev RH1 fix: adds upper-bound check so a stale pending upgrade cannot be
+    ///      executed months later, bypassing the 72h monitoring window.
     /// @param newImplementation The new implementation address
     function _authorizeUpgrade(address newImplementation) internal override onlyOwner {
         address pending = pendingUpgradeImpl;
@@ -197,6 +202,9 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
         if (pending != newImplementation) revert UpgradeImplementationMismatch(pending, newImplementation);
         if (block.timestamp < pendingUpgradeReadyAt) {
             revert UpgradeNotReady(pendingUpgradeReadyAt, block.timestamp);
+        }
+        if (block.timestamp > pendingUpgradeReadyAt + UPGRADE_EXECUTION_WINDOW) {
+            revert UpgradeExpired();
         }
         pendingUpgradeImpl = address(0);
         pendingUpgradeReadyAt = 0;
