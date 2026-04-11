@@ -194,7 +194,7 @@ contract M2Integration is Test {
         // =====================================================
 
         governance.initIdentityGateway(address(gateway));
-        airdropVesting.setVoteOracle(address(governance));
+        airdropVesting.initVoteOracle(address(governance));
         burnManager.setGovernance(address(governance));
         fundIsolation.setGovernance(address(governance));
 

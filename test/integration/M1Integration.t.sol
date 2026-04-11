@@ -130,7 +130,7 @@ contract M1Integration is Test {
 
         // --- 11. Configure AirdropVesting ---
         airdropVesting.setFundIsolation(address(fundIsolation));
-        airdropVesting.setVoteOracle(voteOracle);
+        airdropVesting.initVoteOracle(voteOracle);
 
         // --- 12. Distribute 1B OPC ---
         address[] memory recipients = new address[](3);

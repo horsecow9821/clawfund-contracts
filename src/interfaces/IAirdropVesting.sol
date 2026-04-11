@@ -45,6 +45,16 @@ interface IAirdropVesting {
     error VoteAlreadyRecorded(address voter, bytes32 proposalId);
     // Red-team M5 / S2-F4: setFundIsolation one-time guard
     error FundIsolationAlreadySet();
+    // Red-team R2 RC3: role setter timelock
+    error RoleChangeNotScheduled();
+    error RoleChangeNotReady(uint256 readyAt);
+    error RoleChangeExpired();
+    error AlreadyInitialized();
+    // R2 RC3 events
+    event VoteOracleChangeScheduled(address indexed newOracle, uint256 readyAt);
+    event VoteOracleChangeCancelled(address indexed pendingOracle);
+    event FreezeManagerChangeScheduled(address indexed newManager, uint256 readyAt);
+    event FreezeManagerChangeCancelled(address indexed pendingManager);
 
     // ============ Enums ============
     enum ReleasePhase {
@@ -111,8 +121,15 @@ interface IAirdropVesting {
     // ============ Management Functions ============
     function freezeAccount(address account, string calldata reason) external;
     function unfreezeAccount(address account) external;
-    function setVoteOracle(address _voteOracle) external;
-    function setFreezeManager(address _freezeManager) external;
+    // R2 RC3: role setters replaced by schedule/execute timelock
+    function initVoteOracle(address _oracle) external;
+    function scheduleVoteOracleChange(address newOracle) external;
+    function executeVoteOracleChange() external;
+    function cancelVoteOracleChange() external;
+    function initFreezeManager(address _manager) external;
+    function scheduleFreezeManagerChange(address newManager) external;
+    function executeFreezeManagerChange() external;
+    function cancelFreezeManagerChange() external;
 
     // ============ Transfer Hook ============
     function checkTransfer(address from, uint256 amount) external view returns (bool);

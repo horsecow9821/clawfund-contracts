@@ -80,7 +80,7 @@ contract DeployM2 is Script {
         console.log("  To:", address(govProxy));
         console.log("  Gateway:", address(gateway));
         console.log("");
-        console.log("TX 3: AirdropVesting.setVoteOracle(governance)");
+        console.log("TX 3: AirdropVesting.initVoteOracle(governance) [first-time, instant]");
         console.log("  To:", airdropVestingProxy);
         console.log("  Governance:", address(govProxy));
         console.log("");

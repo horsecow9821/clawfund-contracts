@@ -179,7 +179,7 @@ contract DeployM1 is Script {
 
         // 11. Configure AirdropVesting
         airdropVesting.setFundIsolation(address(fundIsolation));
-        airdropVesting.setVoteOracle(multisig); // placeholder until M2 governance deployed
+        airdropVesting.initVoteOracle(multisig); // placeholder until M2 governance deployed
         console.log("AirdropVesting: FundIsolation and VoteOracle configured");
     }
 

@@ -55,7 +55,7 @@ contract AirdropVestingTest is Test {
         airdropVesting.setFundIsolation(address(fundIsolation));
 
         // Set vote oracle
-        airdropVesting.setVoteOracle(voteOracle);
+        airdropVesting.initVoteOracle(voteOracle);
 
         // Distribute all tokens to this contract
         address[] memory recipients = new address[](1);
@@ -537,40 +537,66 @@ contract AirdropVestingTest is Test {
         assertEq(token.balanceOf(alice), Constants.AIRDROP_TIER_2_AMOUNT);
     }
 
-    function test_setVoteOracle_onlyOwner() public {
+    // ============ R2 RC3: VoteOracle Timelock Tests ============
+
+    function test_RC3_scheduleVoteOracleChange() public {
         address newOracle = makeAddr("newOracle");
-
-        vm.prank(alice);
-        vm.expectRevert();
-        airdropVesting.setVoteOracle(newOracle);
-    }
-
-    function test_setVoteOracle_updatesAndEmits() public {
-        address newOracle = makeAddr("newOracle");
-
-        vm.expectEmit(true, true, false, false);
-        emit IAirdropVesting.OracleUpdated(voteOracle, newOracle);
-        airdropVesting.setVoteOracle(newOracle);
-
+        airdropVesting.scheduleVoteOracleChange(newOracle);
+        vm.warp(block.timestamp + 48 hours);
+        airdropVesting.executeVoteOracleChange();
         assertEq(airdropVesting.voteOracle(), newOracle);
     }
 
-    function test_setFreezeManager_onlyOwner() public {
-        address newFM = makeAddr("newFM");
-
-        vm.prank(alice);
+    function test_RC3_executeVoteOracleChange_revertsBeforeDelay() public {
+        airdropVesting.scheduleVoteOracleChange(makeAddr("x"));
+        vm.warp(block.timestamp + 47 hours);
         vm.expectRevert();
-        airdropVesting.setFreezeManager(newFM);
+        airdropVesting.executeVoteOracleChange();
     }
 
-    function test_setFreezeManager_updatesAndEmits() public {
+    function test_RC3_executeVoteOracleChange_revertsAfterExpiry() public {
+        airdropVesting.scheduleVoteOracleChange(makeAddr("x"));
+        vm.warp(block.timestamp + 48 hours + 48 hours + 1);
+        vm.expectRevert(IAirdropVesting.RoleChangeExpired.selector);
+        airdropVesting.executeVoteOracleChange();
+    }
+
+    function test_RC3_cancelVoteOracleChange() public {
+        airdropVesting.scheduleVoteOracleChange(makeAddr("x"));
+        airdropVesting.cancelVoteOracleChange();
+        vm.warp(block.timestamp + 48 hours);
+        vm.expectRevert(IAirdropVesting.RoleChangeNotScheduled.selector);
+        airdropVesting.executeVoteOracleChange();
+    }
+
+    function test_RC3_initVoteOracle_revertsIfAlreadySet() public {
+        vm.expectRevert(IAirdropVesting.AlreadyInitialized.selector);
+        airdropVesting.initVoteOracle(makeAddr("x"));
+    }
+
+    // ============ R2 RC3: FreezeManager Timelock Tests ============
+
+    function test_RC3_scheduleFreezeManagerChange() public {
         address newFM = makeAddr("newFM");
-
-        vm.expectEmit(true, true, false, false);
-        emit IAirdropVesting.FreezeManagerUpdated(freezeManager, newFM);
-        airdropVesting.setFreezeManager(newFM);
-
+        airdropVesting.scheduleFreezeManagerChange(newFM);
+        vm.warp(block.timestamp + 48 hours);
+        airdropVesting.executeFreezeManagerChange();
         assertEq(airdropVesting.freezeManager(), newFM);
+    }
+
+    function test_RC3_executeFreezeManagerChange_revertsBeforeDelay() public {
+        airdropVesting.scheduleFreezeManagerChange(makeAddr("x"));
+        vm.warp(block.timestamp + 47 hours);
+        vm.expectRevert();
+        airdropVesting.executeFreezeManagerChange();
+    }
+
+    function test_RC3_cancelFreezeManagerChange() public {
+        airdropVesting.scheduleFreezeManagerChange(makeAddr("x"));
+        airdropVesting.cancelFreezeManagerChange();
+        vm.warp(block.timestamp + 48 hours);
+        vm.expectRevert(IAirdropVesting.RoleChangeNotScheduled.selector);
+        airdropVesting.executeFreezeManagerChange();
     }
 
     function test_freezeAccount_revertsIfNotFreezeManager() public {
@@ -699,14 +725,14 @@ contract AirdropVestingTest is Test {
         airdropVesting.recordActivity(alice);
     }
 
-    function test_setVoteOracle_revertsZeroAddress() public {
+    function test_RC3_scheduleVoteOracleChange_revertsZeroAddress() public {
         vm.expectRevert(IAirdropVesting.ZeroAddress.selector);
-        airdropVesting.setVoteOracle(address(0));
+        airdropVesting.scheduleVoteOracleChange(address(0));
     }
 
-    function test_setFreezeManager_revertsZeroAddress() public {
+    function test_RC3_scheduleFreezeManagerChange_revertsZeroAddress() public {
         vm.expectRevert(IAirdropVesting.ZeroAddress.selector);
-        airdropVesting.setFreezeManager(address(0));
+        airdropVesting.scheduleFreezeManagerChange(address(0));
     }
 
     function test_setFundIsolation_revertsZeroAddress() public {

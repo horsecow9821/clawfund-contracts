@@ -41,7 +41,7 @@ contract AirdropVestingFuzzTest is Test {
 
         token.setAirdropVesting(address(airdropVesting));
         airdropVesting.setFundIsolation(address(fundIsolation));
-        airdropVesting.setVoteOracle(voteOracle);
+        airdropVesting.initVoteOracle(voteOracle);
 
         // Distribute all tokens to this contract
         address[] memory recipients = new address[](1);

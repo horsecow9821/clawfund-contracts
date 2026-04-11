@@ -70,11 +70,21 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
     /// @notice Maximum duration a freeze can last before auto-expiring.
     uint256 public constant MAX_FREEZE_DURATION = 30 days;
 
+    /// @notice R2 RC3: 48h delay for role setter changes
+    uint256 public constant ROLE_CHANGE_DELAY = 48 hours;
+
+    // R2 RC3: pending role changes
+    address public pendingVoteOracle;
+    uint256 public pendingVoteOracleReadyAt;
+    address public pendingFreezeManager;
+    uint256 public pendingFreezeManagerReadyAt;
+
     // ============ Upgrade gap ============
     // [50]->[48] pendingUpgradeImpl + pendingUpgradeReadyAt (C2/C5).
-    // [48]->[45] airdropMerkleRoot + hasClaimed mapping head + _voteRecorded mapping head (H3/H4).
-    // [45]->[44] _freezeTimestamp mapping head (M6).
-    uint256[44] private _gap;
+    // [48]->[45] airdropMerkleRoot + hasClaimed + _voteRecorded (H3/H4).
+    // [45]->[44] _freezeTimestamp (M6).
+    // [44]->[40] pendingVoteOracle + readyAt + pendingFreezeManager + readyAt (R2 RC3).
+    uint256[40] private _gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -300,26 +310,74 @@ contract AirdropVesting is Initializable, UUPSUpgradeable, OwnableUpgradeable, I
         emit AirdropMerkleRootSet(root);
     }
 
-    /// @notice Update the vote oracle address. Owner only.
-    /// @param _voteOracle The new oracle address
-    function setVoteOracle(address _voteOracle) external onlyOwner {
-        if (_voteOracle == address(0)) revert ZeroAddress();
-
-        address oldOracle = voteOracle;
-        voteOracle = _voteOracle;
-
-        emit OracleUpdated(oldOracle, _voteOracle);
+    /// @notice First-time vote oracle initialization (deploy flow only).
+    /// @param _oracle The oracle address
+    function initVoteOracle(address _oracle) external onlyOwner {
+        if (voteOracle != address(0)) revert AlreadyInitialized();
+        if (_oracle == address(0)) revert ZeroAddress();
+        voteOracle = _oracle;
+        emit OracleUpdated(address(0), _oracle);
     }
 
-    /// @notice Update the freeze manager address. Owner only.
-    /// @param _freezeManager The new freeze manager address
-    function setFreezeManager(address _freezeManager) external onlyOwner {
-        if (_freezeManager == address(0)) revert ZeroAddress();
+    function scheduleVoteOracleChange(address newOracle) external onlyOwner {
+        if (newOracle == address(0)) revert ZeroAddress();
+        pendingVoteOracle = newOracle;
+        pendingVoteOracleReadyAt = block.timestamp + ROLE_CHANGE_DELAY;
+        emit VoteOracleChangeScheduled(newOracle, pendingVoteOracleReadyAt);
+    }
 
-        address oldManager = freezeManager;
-        freezeManager = _freezeManager;
+    function executeVoteOracleChange() external onlyOwner {
+        if (pendingVoteOracle == address(0)) revert RoleChangeNotScheduled();
+        if (block.timestamp < pendingVoteOracleReadyAt) revert RoleChangeNotReady(pendingVoteOracleReadyAt);
+        if (block.timestamp > pendingVoteOracleReadyAt + ROLE_CHANGE_DELAY) revert RoleChangeExpired();
+        address old = voteOracle;
+        voteOracle = pendingVoteOracle;
+        delete pendingVoteOracle;
+        delete pendingVoteOracleReadyAt;
+        emit OracleUpdated(old, voteOracle);
+    }
 
-        emit FreezeManagerUpdated(oldManager, _freezeManager);
+    function cancelVoteOracleChange() external onlyOwner {
+        address pending = pendingVoteOracle;
+        if (pending == address(0)) revert RoleChangeNotScheduled();
+        delete pendingVoteOracle;
+        delete pendingVoteOracleReadyAt;
+        emit VoteOracleChangeCancelled(pending);
+    }
+
+    /// @notice First-time freeze manager initialization (deploy flow only).
+    /// @param _manager The freeze manager address
+    function initFreezeManager(address _manager) external onlyOwner {
+        if (freezeManager != address(0)) revert AlreadyInitialized();
+        if (_manager == address(0)) revert ZeroAddress();
+        freezeManager = _manager;
+        emit FreezeManagerUpdated(address(0), _manager);
+    }
+
+    function scheduleFreezeManagerChange(address newManager) external onlyOwner {
+        if (newManager == address(0)) revert ZeroAddress();
+        pendingFreezeManager = newManager;
+        pendingFreezeManagerReadyAt = block.timestamp + ROLE_CHANGE_DELAY;
+        emit FreezeManagerChangeScheduled(newManager, pendingFreezeManagerReadyAt);
+    }
+
+    function executeFreezeManagerChange() external onlyOwner {
+        if (pendingFreezeManager == address(0)) revert RoleChangeNotScheduled();
+        if (block.timestamp < pendingFreezeManagerReadyAt) revert RoleChangeNotReady(pendingFreezeManagerReadyAt);
+        if (block.timestamp > pendingFreezeManagerReadyAt + ROLE_CHANGE_DELAY) revert RoleChangeExpired();
+        address old = freezeManager;
+        freezeManager = pendingFreezeManager;
+        delete pendingFreezeManager;
+        delete pendingFreezeManagerReadyAt;
+        emit FreezeManagerUpdated(old, freezeManager);
+    }
+
+    function cancelFreezeManagerChange() external onlyOwner {
+        address pending = pendingFreezeManager;
+        if (pending == address(0)) revert RoleChangeNotScheduled();
+        delete pendingFreezeManager;
+        delete pendingFreezeManagerReadyAt;
+        emit FreezeManagerChangeCancelled(pending);
     }
 
     /// @notice Set the FundIsolation contract address. Owner only, one-time setter.

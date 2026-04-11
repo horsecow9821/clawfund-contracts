@@ -110,7 +110,7 @@ contract AirdropVestingInvariantTest is Test {
 
         token.setAirdropVesting(address(airdropVesting));
         airdropVesting.setFundIsolation(address(fundIsolation));
-        airdropVesting.setVoteOracle(voteOracle);
+        airdropVesting.initVoteOracle(voteOracle);
 
         address[] memory recipients = new address[](1);
         uint256[] memory amounts = new uint256[](1);
