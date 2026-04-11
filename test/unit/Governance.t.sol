@@ -3606,6 +3606,67 @@ contract GovernanceTest is Test {
         assertFalse(governance.isProposalTarget(first));
         assertTrue(governance.isProposalTarget(second));
     }
+
+    // ============ RH2: deactivateAgent Tests ============
+
+    /// @notice Owner can deactivate a registered agent; registeredCount decreases
+    function test_RH2_deactivateAgent_byOwner() public {
+        governance.registerAgent(agent1);
+        assertEq(governance.totalRegisteredAgents(), 1);
+        assertTrue(governance.isRegistered(agent1));
+
+        vm.expectEmit(true, false, false, false);
+        emit IGovernance.AgentDeactivated(agent1);
+        governance.deactivateAgent(agent1);
+
+        assertFalse(governance.isRegistered(agent1));
+        assertEq(governance.totalRegisteredAgents(), 0);
+    }
+
+    /// @notice The agent itself can self-deactivate
+    function test_RH2_deactivateAgent_bySelf() public {
+        governance.registerAgent(agent1);
+        assertEq(governance.totalRegisteredAgents(), 1);
+
+        vm.prank(agent1);
+        vm.expectEmit(true, false, false, false);
+        emit IGovernance.AgentDeactivated(agent1);
+        governance.deactivateAgent(agent1);
+
+        assertFalse(governance.isRegistered(agent1));
+        assertEq(governance.totalRegisteredAgents(), 0);
+    }
+
+    /// @notice Deactivating a non-registered (or already-deactivated) address reverts
+    function test_RH2_deactivateAgent_revertsIfNotRegistered() public {
+        // agent1 was never registered
+        vm.expectRevert(IGovernance.NotRegistered.selector);
+        governance.deactivateAgent(agent1);
+    }
+
+    /// @notice A third party (neither owner nor the agent) cannot deactivate
+    function test_RH2_deactivateAgent_revertsIfNotAuthorized() public {
+        governance.registerAgent(agent1);
+
+        vm.prank(nonOwner);
+        vm.expectRevert(IGovernance.NotAuthorized.selector);
+        governance.deactivateAgent(agent1);
+    }
+
+    /// @notice If agent had voting enabled, deactivation also decrements votingCount
+    function test_RH2_deactivateAgent_votingCountDecreases() public {
+        governance.registerAgent(agent1);
+        vm.warp(block.timestamp + Constants.REGISTRATION_COOLDOWN + 1);
+        vm.prank(agent1);
+        governance.enableVoting();
+        assertEq(governance.totalVotingAgents(), 1);
+
+        governance.deactivateAgent(agent1);
+
+        assertFalse(governance.isRegistered(agent1));
+        assertEq(governance.totalRegisteredAgents(), 0);
+        assertEq(governance.totalVotingAgents(), 0);
+    }
 }
 
 /// @dev Minimal V2 mock for testing upgrade path

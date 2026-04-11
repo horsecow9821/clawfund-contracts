@@ -256,7 +256,7 @@ contract DeployM1 is Script {
     // ============ Ownership Transfers ============
 
     function _transferOwnerships(address multisig) internal {
-        // 14-17. Transfer all contract ownerships to multisig
+        // 14-18. Transfer all contract ownerships to multisig
         fundIsolation.transferOwnership(multisig);
         console.log("FundIsolation ownership transferred to multisig");
 
@@ -268,6 +268,12 @@ contract DeployM1 is Script {
 
         burnManager.transferOwnership(multisig);
         console.log("BurnManager ownership transferred to multisig");
+
+        // RH4 fix: ManualPriceOracle was deployed with multisig as initial owner
+        // (see constructor call above), but if deployer is the initial owner this
+        // ensures ownership is properly transferred. Harmless no-op if already set.
+        priceOracle.transferOwnership(multisig);
+        console.log("ManualPriceOracle ownership transferred to multisig");
     }
 
     // ============ Summary ============

@@ -72,7 +72,12 @@ contract DeployM2 is Script {
         console.log("=== Phase 1 Complete ===");
         console.log("=== Phase 2: Multisig (Ledger) must execute these transactions ===");
         console.log("");
-        console.log("TX 1: FundIsolation.upgradeToAndCall(newImpl, '')");
+        console.log("TX 0: FundIsolation.scheduleUpgrade(newImpl)  [MUST DO FIRST - 72h timelock]");
+        console.log("  To:", fundIsolationProxy);
+        console.log("  NewImpl:", address(fundIsolationV2));
+        console.log("  [wait 72 hours before TX 1]");
+        console.log("");
+        console.log("TX 1: FundIsolation.upgradeToAndCall(newImpl, '')  [only after 72h elapsed]");
         console.log("  To:", fundIsolationProxy);
         console.log("  NewImpl:", address(fundIsolationV2));
         console.log("");

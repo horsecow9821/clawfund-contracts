@@ -108,6 +108,7 @@ interface IGovernance {
 
     // --- Agent 注册事件 ---
     event AgentRegistered(address indexed agent);
+    event AgentDeactivated(address indexed agent);
     event AgentVotingEnabled(address indexed agent);
     event AgentVotingDisabled(address indexed agent);
 
@@ -206,6 +207,14 @@ interface IGovernance {
 
     /// @notice Agent 关闭投票权限（Opt-out）
     function disableVoting() external;
+
+    /// @notice Deactivate a registered Agent (owner or the agent itself)
+    /// @param agent Agent address to deactivate
+    /// @dev Marks agent as not registered, decrements _registeredCount.
+    ///      If voting was enabled, also decrements _votingCount.
+    ///      Revert NotAuthorized if caller is neither owner nor agent.
+    ///      Revert NotRegistered if agent was never registered (or already deactivated).
+    function deactivateAgent(address agent) external;
 
     /// @notice 查询 Agent 是否已注册
     function isRegistered(address agent) external view returns (bool);

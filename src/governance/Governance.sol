@@ -290,6 +290,25 @@ contract Governance is
         emit AgentVotingDisabled(sender);
     }
 
+    /// @notice Deactivate a registered Agent (owner or the agent itself)
+    /// @param agent Agent address to deactivate
+    /// @dev RH2 fix: _registeredCount only ever went up; now owner or the agent
+    ///      can mark it as not registered and decrement both counters.
+    function deactivateAgent(address agent) external {
+        if (msg.sender != owner() && msg.sender != agent) revert NotAuthorized();
+        AgentInfo storage info = _agents[agent];
+        if (!info.registered) revert NotRegistered();
+
+        info.registered = false;
+        if (info.votingEnabled) {
+            info.votingEnabled = false;
+            unchecked { --_votingCount; }
+        }
+        unchecked { --_registeredCount; }
+
+        emit AgentDeactivated(agent);
+    }
+
     // ============ Agent View Functions (External) ============
 
     /// @notice Check if an Agent is registered
