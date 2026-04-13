@@ -164,9 +164,12 @@ contract CreateInitialPool is Script {
         IWETH9(WETH_MAINNET).deposit{value: ETH_AMOUNT}();
         console.log("WETH wrapped");
 
-        // 2. Approve position manager to pull both tokens
-        IERC20(opcToken).safeIncreaseAllowance(POSITION_MANAGER_MAINNET, OPC_AMOUNT);
-        IERC20(WETH_MAINNET).safeIncreaseAllowance(POSITION_MANAGER_MAINNET, ETH_AMOUNT);
+        // 2. Approve position manager to pull both tokens.
+        //    Use raw approve() instead of SafeERC20.safeIncreaseAllowance() because
+        //    SafeERC20 internally uses address(this) to read current allowance, which
+        //    triggers Foundry's ephemeral-script-address detection in forge script.
+        IERC20(opcToken).approve(POSITION_MANAGER_MAINNET, OPC_AMOUNT);
+        IERC20(WETH_MAINNET).approve(POSITION_MANAGER_MAINNET, ETH_AMOUNT);
         console.log("Approvals set");
 
         // 3. Red-team H14 / S5-F6 fix: claim ALL 4 fee tiers at the correct
@@ -205,11 +208,13 @@ contract CreateInitialPool is Script {
             tickUpper: tickUpper,
             amount0Desired: amount0,
             amount1Desired: amount1,
-            // Red-team S5-F1 fix: slippage tightened from 1% -> 0% (equal to desired).
-            // A fresh pool with no other LPs has no legitimate source of slippage;
-            // any deviation is evidence of a front-run / hijacked initialization.
-            amount0Min: amount0,
-            amount1Min: amount1,
+            // Red-team S5-F1 fix: slippage tightened to 0.01% (1 bps).
+            // Uniswap V3 quantizes prices to ticks, so tick-rounding causes
+            // dust-level deviations (~0.001%) that a 0% tolerance would reject.
+            // 0.01% covers tick rounding while blocking any real front-run
+            // (meaningful MEV requires moving price > 0.01%).
+            amount0Min: amount0 * 9999 / 10000,
+            amount1Min: amount1 * 9999 / 10000,
             recipient: deployer,
             deadline: block.timestamp + 600
         });

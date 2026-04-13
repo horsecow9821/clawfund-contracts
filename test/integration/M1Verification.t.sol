@@ -16,29 +16,31 @@ import {IAirdropVesting} from "../../src/interfaces/IAirdropVesting.sol";
 /// @notice Forks Base Sepolia and asserts that every M1 contract has the correct on-chain state.
 ///         Run with: forge test --match-contract M1Verification --fork-url https://sepolia.base.org -vvv
 contract M1Verification is Test {
-    // ============ Deployed Contract Addresses ============
-    address constant OPC_TOKEN = 0xcdCF37eEd3f1966262f51372acd0ee0e4d9808a6;
-    address constant FOUNDER_VESTING = 0xcd4Fb1F9e589FaAa548Ad030744EbD823F0335c8;
-    address constant LIQUIDITY_VESTING = 0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A;
-    address constant FUND_ISOLATION = 0x51F002BcbDBc013161812d7E47539F2119eC6af4;
-    address constant BURN_MANAGER = 0x5b53e27a2069d4ac529bfb231A58e82424641BfC;
-    address constant MANUAL_PRICE_ORACLE = 0x3F3fC0A0F267f1B053A17f57557f3020503bA0d6;
-    address constant FOUNDER_FEE = 0x07D0b52f7A33B82E549005DCaE970193B023975e;
-    address constant TREASURY = 0x32362B9373B395834211c451480a90eE852c5aD2;
-    address constant AIRDROP_VESTING = 0x2B1FeA9f41604695EA9Ae2981D42e28099F3A204;
-    address constant GOVERNANCE = 0xb6F7B3d05958b7D9cb4Dc3dfe5d8E4e70Cc14100;
-    address constant IDENTITY_GATEWAY = 0x9493ac82942F27f70f3f8697b5efbE4a4cd02844;
+    // ============ Deployed Contract Addresses (Round 16, 2026-04-13) ============
+    address constant OPC_TOKEN = 0x0228B792936f0cBFA7aD635c9733EC834E037F76;
+    address constant FOUNDER_VESTING = 0xefC73a773e49Fe28203D113E3765f7B9E007b791;
+    address constant LIQUIDITY_VESTING = 0x3EB48673F14f1010994879c5F848996fEF45E027;
+    address constant FUND_ISOLATION = 0xF3955b9a3e04271e8Ad2f63c992f9B2eD27bDEC2;
+    address constant BURN_MANAGER = 0x023b7a0c3BC8a6C90E69825c94ee059c25a0ce4A;
+    address constant MANUAL_PRICE_ORACLE = 0x7A65c2bEB0919c7815a6022d53Fa2c95cF96249c;
+    address constant FOUNDER_FEE = 0x5ea3661484F15389d7c22Ed3FC5B0CB2Cf24a787;
+    address constant TREASURY = 0xbE516C1843153a2BAD26D89994D9D8B8AFCA5325;
+    address constant AIRDROP_VESTING = 0xFa1c9f34BCe4E012A3B5d3D6DaEA24987e84Dc23;
+    address constant GOVERNANCE = 0xbFF3249442d9e73de598DA04318159739FF87Db4;
+    address constant IDENTITY_GATEWAY = 0xE32aB328d48dc31e826a1c1187777d274Fd4C663;
 
     // ============ Wallet Addresses ============
     address constant COLD_WALLET = 0x3829E2DBcD1044C044E9E6d03C31c8b3Fd924DdC;
     address constant HOT_WALLET = 0x8bD01d1b713a9556C5DE7C814423baa0Ffc8425e;
+    // Round 16: deployer used as multisig for testing (ownership transferred to this)
+    address constant MULTISIG = 0x76A25B7A19258Ba454d23Dbcf80E9E689f219583;
 
     // ============ Token Constants ============
     uint256 constant TOTAL_SUPPLY = 1_000_000_000e18;
     uint256 constant FOUNDER_ALLOCATION = 100_000_000e18;
-    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 135_000_000e18;
-    uint256 constant FUND_ISOLATION_TOTAL = 765_000_000e18;
-    uint256 constant INITIAL_OPC_PRICE = 1e14;
+    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 145_000_000e18;
+    uint256 constant FUND_ISOLATION_TOTAL = 755_000_000e18;
+    uint256 constant INITIAL_OPC_PRICE = 16e13; // $0.00016 (current mainnet launch price)
     uint256 constant BURN_RATE_TIER_0 = 1000;
 
     // ============ Pool IDs (keccak256(abi.encodePacked(name))) ============
@@ -54,7 +56,7 @@ contract M1Verification is Test {
     uint256 constant AIRDROP_POOL_BALANCE = 150_000_000e18;
     uint256 constant PROMOTION_POOL_BALANCE = 50_000_000e18;
     uint256 constant MARKETING_POOL_BALANCE = 50_000_000e18;
-    uint256 constant LIQUIDITY_POOL_BALANCE = 15_000_000e18;
+    uint256 constant LIQUIDITY_POOL_BALANCE = 5_000_000e18;
     uint256 constant RESERVE_POOL_BALANCE = 200_000_000e18;
 
     // ============ Airdrop Tier Constants ============
@@ -125,20 +127,20 @@ contract M1Verification is Test {
     // Test 03: LiquidityVesting Balance == 135M
     // ====================================================================
 
-    /// @notice Verify LiquidityVesting contract holds 135M OPC tokens
+    /// @notice Verify LiquidityVesting contract holds 145M OPC tokens
     function test_M1_03_liquidityVestingBalance() public view {
         uint256 balance = opcToken.balanceOf(LIQUIDITY_VESTING);
-        assertEq(balance, LIQUIDITY_VESTING_ALLOCATION, "LiquidityVesting should hold 135M OPC");
+        assertEq(balance, LIQUIDITY_VESTING_ALLOCATION, "LiquidityVesting should hold 145M OPC");
     }
 
     // ====================================================================
-    // Test 04: FundIsolation Balance == 765M
+    // Test 04: FundIsolation Balance == 755M
     // ====================================================================
 
-    /// @notice Verify FundIsolation contract holds 765M OPC (sum of all 6 funded pools)
+    /// @notice Verify FundIsolation contract holds 755M OPC (sum of all 6 funded pools)
     function test_M1_04_fundIsolationBalance() public view {
         uint256 balance = opcToken.balanceOf(FUND_ISOLATION);
-        assertEq(balance, FUND_ISOLATION_TOTAL, "FundIsolation should hold 765M OPC");
+        assertEq(balance, FUND_ISOLATION_TOTAL, "FundIsolation should hold 755M OPC");
     }
 
     // ====================================================================
@@ -264,7 +266,7 @@ contract M1Verification is Test {
         // Verify sum of all pool balances equals FundIsolation total token balance
         uint256 poolSum = TREASURY_POOL_BALANCE + AIRDROP_POOL_BALANCE + PROMOTION_POOL_BALANCE
             + MARKETING_POOL_BALANCE + LIQUIDITY_POOL_BALANCE + RESERVE_POOL_BALANCE;
-        assertEq(poolSum, FUND_ISOLATION_TOTAL, "Sum of pool balances should equal 765M OPC");
+        assertEq(poolSum, FUND_ISOLATION_TOTAL, "Sum of pool balances should equal 755M OPC");
     }
 
     // ====================================================================
@@ -277,19 +279,19 @@ contract M1Verification is Test {
     function test_M1_13_uupsOwnership() public view {
         // BurnManager
         address burnManagerOwner = _getOwner(BURN_MANAGER);
-        assertEq(burnManagerOwner, HOT_WALLET, "BurnManager owner should be hot wallet");
+        assertEq(burnManagerOwner, MULTISIG, "BurnManager owner should be multisig");
 
         // FundIsolation
         address fundIsolationOwner = _getOwner(FUND_ISOLATION);
-        assertEq(fundIsolationOwner, HOT_WALLET, "FundIsolation owner should be hot wallet");
+        assertEq(fundIsolationOwner, MULTISIG, "FundIsolation owner should be multisig");
 
         // Treasury
         address treasuryOwner = _getOwner(TREASURY);
-        assertEq(treasuryOwner, HOT_WALLET, "Treasury owner should be hot wallet");
+        assertEq(treasuryOwner, MULTISIG, "Treasury owner should be multisig");
 
         // AirdropVesting
         address airdropVestingOwner = _getOwner(AIRDROP_VESTING);
-        assertEq(airdropVestingOwner, HOT_WALLET, "AirdropVesting owner should be hot wallet");
+        assertEq(airdropVestingOwner, MULTISIG, "AirdropVesting owner should be multisig");
     }
 
     // ====================================================================

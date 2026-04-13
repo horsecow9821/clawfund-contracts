@@ -204,11 +204,11 @@ contract M1Integration is Test {
             "FounderVesting should hold 100M"
         );
 
-        // Verify LiquidityVesting received 135M
+        // Verify LiquidityVesting received 145M
         assertEq(
             opcToken.balanceOf(address(liquidityVesting)),
             Constants.LIQUIDITY_VESTING_ALLOCATION,
-            "LiquidityVesting should hold 135M"
+            "LiquidityVesting should hold 145M"
         );
 
         // Verify deployer transferred all pool tokens into FundIsolation
@@ -552,8 +552,8 @@ contract M1Integration is Test {
         uint256 airdropBalance = fundIsolation.getPoolBalance(AIRDROP_POOL_ID);
 
         // Give alice tokens from all available pools so she has enough to burn through all tiers.
-        // Total from pools: 200+50+50+15+300+150 = 765M
-        // Also FounderVesting(100M) + LiquidityVesting(135M) = 235M locked, total circ = 1B
+        // Total from pools: 200+50+50+5+300+150 = 755M
+        // Also FounderVesting(100M) + LiquidityVesting(145M) = 245M locked, total circ = 1B
         // Alice needs to burn ~800M to reach Tier 4 (circ < 200M).
         // She has 765M which is enough.
 
@@ -606,8 +606,8 @@ contract M1Integration is Test {
         // Burn alice's remaining tokens toward 200M
         _burnAliceDirectUntilCircBelow(Constants.BURN_TIER_3_THRESHOLD);
 
-        // Alice has burned all she can. Remaining circ ~235M is in FounderVesting(100M)
-        // and LiquidityVesting(135M). Release LiquidityVesting tokens to multisig and burn them.
+        // Alice has burned all she can. Remaining circ ~245M is in FounderVesting(100M)
+        // and LiquidityVesting(145M). Release LiquidityVesting tokens to multisig and burn them.
         vm.warp(liquidityVesting.vestingEnd() + 1);
         liquidityVesting.release();
         uint256 multisigBalance = opcToken.balanceOf(multisig);

@@ -6,7 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ILiquidityVesting} from "../interfaces/ILiquidityVesting.sol";
 
 /// @title LiquidityVesting - Liquidity Pool Token Vesting
-/// @notice 6-month cliff + 12-month linear vesting for liquidity allocation (135M OPC).
+/// @notice 6-month cliff + 12-month linear vesting for liquidity allocation (145M OPC).
 /// @notice Immutable contract — no proxy. Anyone can call release(); tokens always go to multisig.
 contract LiquidityVesting is ILiquidityVesting {
     using SafeERC20 for IERC20;

@@ -1,40 +1,20 @@
 {
   "chainId": 84532,
   "network": "base-sepolia",
-  "deployedAt": "2026-04-09T20:30:00Z",
-  "batch": "red-team-batch-2",
-  "notes": "M1 redeployed after red-team Batch 2 (H1-H15 fixes). M2 (Governance + IdentityGateway) NOT redeployed on this fresh set — M2 stack still refers to the Batch 1 addresses. When M2 is next deployed, it must use this M1 set.",
+  "deployedAt": "2026-04-13T00:00:00Z",
+  "batch": "round16-track1-integration",
+  "notes": "Full M1+M2 deploy for integration testing. Deployer used as multisig (same key). voteOracle still = deployer (initVoteOracle consumed in M1; scheduleVoteOracleChange needed for 48h rotation to Governance).",
   "contracts": {
-    "OPCToken": "0xC45BB2b911692296a12659BeE9659F157C2606b3",
-    "ManualPriceOracle": "0xe7CB721F3DF4E5b341FD58767a2659F21153c97e",
-    "FounderVesting": "0x7D8c3d60c8Fad0b4A2e5390E465283B722CBb084",
-    "FounderFee": "0x62B10707eF7567bE552308E9641AfF85166a0e2a",
-    "BurnManager": "0xb5B56d0E3F8A4f8Fe24548f1593dec92415710C7",
-    "FundIsolation": "0x76419547523525C2c62264F4733F09c59B7706fc",
-    "Treasury": "0xaa512688314A159141fB277B04004cD329579525",
-    "AirdropVesting": "0x310e43b3c3Bf2325CB7387e96684B1eCb4B3AE3f",
-    "LiquidityVesting": "0x31d219bD35e81a25adc31E612b2b36887d9dCACf"
-  },
-  "legacyBatch1Contracts": {
-    "OPCToken": "0xBd71C6DA4AB76C86A4e13c90b51a382dF53981Cb",
-    "BurnManager": "0x61414D33280C2977a12d59e99844711711EeCc69",
-    "FundIsolation": "0x823E65E36fBda5f1e726967A798dB39C38A2BB89",
-    "Treasury": "0xb98DFa4410393b4Db9764d783459795B9D22df6f",
-    "AirdropVesting": "0x25565845429C1F7a2148b3B737357eE33E0d6bEb",
-    "note": "Batch 1 M1 addresses (2026-04-09 earlier). Replaced by Batch 2 set above; kept for historical reference. M2 Governance + IdentityGateway are still associated with these."
-  },
-  "legacyBatch0Contracts": {
-    "OPCToken": "0xcdCF37eEd3f1966262f51372acd0ee0e4d9808a6",
-    "ManualPriceOracle": "0x3F3fC0A0F267f1B053A17f57557f3020503bA0d6",
-    "FounderVesting": "0xcd4Fb1F9e589FaAa548Ad030744EbD823F0335c8",
-    "FounderFee": "0x07D0b52f7A33B82E549005DCaE970193B023975e",
-    "BurnManager": "0x5b53e27a2069d4ac529bfb231A58e82424641BfC",
-    "FundIsolation": "0x51F002BcbDBc013161812d7E47539F2119eC6af4",
-    "Treasury": "0x32362B9373B395834211c451480a90eE852c5aD2",
-    "AirdropVesting": "0x2B1FeA9f41604695EA9Ae2981D42e28099F3A204",
-    "LiquidityVesting": "0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A",
-    "Governance": "0xb6F7B3d05958b7D9cb4Dc3dfe5d8E4e70Cc14100",
-    "IdentityGateway": "0x9493ac82942F27f70f3f8697b5efbE4a4cd02844",
-    "note": "Original 2026-03-31 deploy, pre red-team. Kept for historical reference."
+    "OPCToken": "0x0228B792936f0cBFA7aD635c9733EC834E037F76",
+    "ManualPriceOracle": "0x7A65c2bEB0919c7815a6022d53Fa2c95cF96249c",
+    "FounderVesting": "0xefC73a773e49Fe28203D113E3765f7B9E007b791",
+    "FounderFee": "0x5ea3661484F15389d7c22Ed3FC5B0CB2Cf24a787",
+    "BurnManager": "0x023b7a0c3BC8a6C90E69825c94ee059c25a0ce4A",
+    "FundIsolation": "0xF3955b9a3e04271e8Ad2f63c992f9B2eD27bDEC2",
+    "Treasury": "0xbE516C1843153a2BAD26D89994D9D8B8AFCA5325",
+    "AirdropVesting": "0xFa1c9f34BCe4E012A3B5d3D6DaEA24987e84Dc23",
+    "LiquidityVesting": "0x3EB48673F14f1010994879c5F848996fEF45E027",
+    "Governance": "0xbFF3249442d9e73de598DA04318159739FF87Db4",
+    "IdentityGateway": "0xE32aB328d48dc31e826a1c1187777d274Fd4C663"
   }
 }

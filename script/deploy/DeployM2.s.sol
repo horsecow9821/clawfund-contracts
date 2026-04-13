@@ -85,9 +85,15 @@ contract DeployM2 is Script {
         console.log("  To:", address(govProxy));
         console.log("  Gateway:", address(gateway));
         console.log("");
-        console.log("TX 3: AirdropVesting.initVoteOracle(governance) [first-time, instant]");
+        console.log("TX 3: AirdropVesting.scheduleVoteOracleChange(governance) [48h delay]");
         console.log("  To:", airdropVestingProxy);
         console.log("  Governance:", address(govProxy));
+        console.log("  NOTE: DeployM1 set voteOracle=multisig as placeholder via initVoteOracle().");
+        console.log("  Since initVoteOracle is one-time, use scheduleVoteOracleChange + wait 48h");
+        console.log("  + executeVoteOracleChange to rotate to Governance.");
+        console.log("");
+        console.log("TX 3b: AirdropVesting.executeVoteOracleChange() [after 48h]");
+        console.log("  To:", airdropVestingProxy);
         console.log("");
         console.log("TX 4: BurnManager.setGovernance(governance)");
         console.log("  To:", vm.envAddress("BURN_MANAGER_PROXY"));

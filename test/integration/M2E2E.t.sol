@@ -16,16 +16,17 @@ import {IOPCToken} from "../../src/interfaces/IOPCToken.sol";
 contract M2E2ETest is Test {
     // ============ Contract Addresses (Base Sepolia) ============
 
-    address constant GOVERNANCE = 0xb6F7B3d05958b7D9cb4Dc3dfe5d8E4e70Cc14100;
-    address constant IDENTITY_GATEWAY = 0x9493ac82942F27f70f3f8697b5efbE4a4cd02844;
-    address constant OPC_TOKEN = 0xcdCF37eEd3f1966262f51372acd0ee0e4d9808a6;
-    address constant FUND_ISOLATION = 0x51F002BcbDBc013161812d7E47539F2119eC6af4;
-    address constant BURN_MANAGER = 0x5b53e27a2069d4ac529bfb231A58e82424641BfC;
+    // Round 16 Track 1 Sepolia addresses (M1+M2 combined deploy, 2026-04-13)
+    address constant GOVERNANCE = 0xbFF3249442d9e73de598DA04318159739FF87Db4;
+    address constant IDENTITY_GATEWAY = 0xE32aB328d48dc31e826a1c1187777d274Fd4C663;
+    address constant OPC_TOKEN = 0x0228B792936f0cBFA7aD635c9733EC834E037F76;
+    address constant FUND_ISOLATION = 0xF3955b9a3e04271e8Ad2f63c992f9B2eD27bDEC2;
+    address constant BURN_MANAGER = 0x023b7a0c3BC8a6C90E69825c94ee059c25a0ce4A;
 
     // ============ Key Addresses ============
 
-    /// @dev Deployer = Owner = Multisig on testnet
-    address constant DEPLOYER = 0x8bD01d1b713a9556C5DE7C814423baa0Ffc8425e;
+    /// @dev Deployer = Owner = Multisig on testnet (Round 16: deployer used as multisig)
+    address constant DEPLOYER = 0x76A25B7A19258Ba454d23Dbcf80E9E689f219583;
 
     /// @dev Verifier address on IdentityGateway (VERIFIER_HOT_WALLET from deployment)
     address constant VERIFIER = 0x76A25B7A19258Ba454d23Dbcf80E9E689f219583;
@@ -33,9 +34,8 @@ contract M2E2ETest is Test {
     // ============ Constants ============
 
     uint256 constant NUM_AGENTS = 55; // > MIN_PARTICIPANTS (50)
-    // NOTE: The deployed Governance on Sepolia was compiled with REGISTRATION_COOLDOWN = 7 days
-    // (before the Constants.sol change to 3 days). Mainnet deployment will use 3 days.
-    uint256 constant REGISTRATION_COOLDOWN = 7 days;
+    // Round 16: Governance now deployed with Constants.REGISTRATION_COOLDOWN = 3 days
+    uint256 constant REGISTRATION_COOLDOWN = 3 days;
     uint256 constant DISCUSSION_PERIOD = 7 days;
     uint256 constant PROPOSAL_COMMIT_DURATION = 3 days;
     uint256 constant PROPOSAL_REVEAL_DURATION = 2 days;
@@ -65,13 +65,8 @@ contract M2E2ETest is Test {
         }
         vm.createSelectFork(rpcUrl);
 
-        // CT-DEF-1: M2 (Governance + IdentityGateway) has not been redeployed
-        // after Batch 4 H9 fix (voter address in commit hash). The deployed
-        // Sepolia Governance still uses the old format. Skip until M2 is
-        // redeployed with the fixed Governance on the latest M1 address set.
-        // TODO: Remove vm.skip after M2 Sepolia redeployment.
-        vm.skip(true);
-        return;
+        // CT-DEF-1 RESOLVED: M2 redeployed in Round 16 Track 1 (2026-04-13)
+        // with fixed Governance (H9 voter address in commit hash).
 
         // Generate NUM_AGENTS deterministic agent addresses.
         for (uint256 i = 0; i < NUM_AGENTS; i++) {
@@ -153,8 +148,9 @@ contract M2E2ETest is Test {
             bytes32 salt = bytes32(uint256(i + 100));
             (IGovernance.ActionChoice choice, uint256 posBps) = _actionParamsForAgent(i);
 
+            // H9 fix: voter address included in commit hash
             bytes32 commitHash = keccak256(
-                abi.encodePacked(actionAsset, uint8(choice), posBps, salt)
+                abi.encodePacked(agents[i], actionAsset, uint8(choice), posBps, salt)
             );
 
             vm.prank(agents[i]);

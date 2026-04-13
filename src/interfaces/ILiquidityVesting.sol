@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 /// @title ILiquidityVesting - Liquidity Pool Vesting Interface
-/// @notice 6-month cliff + 12-month linear vesting for liquidity allocation (135M OPC)
+/// @notice 6-month cliff + 12-month linear vesting for liquidity allocation (145M OPC)
 interface ILiquidityVesting {
     // ============ Events ============
     event TokensReleased(uint256 amount, uint256 timestamp);
