@@ -392,6 +392,25 @@ contract BurnManagerTest is Test {
         burnManager.scheduleUpgrade(address(newImpl));
     }
 
+    /// @notice R2-S4-F2: scheduleUpgrade must revert if an upgrade is already pending.
+    function test_scheduleUpgrade_revertsIfAlreadyScheduled() public {
+        BurnManager newImpl1 = new BurnManager();
+        BurnManager newImpl2 = new BurnManager();
+        burnManager.scheduleUpgrade(address(newImpl1));
+        vm.expectRevert(IBurnManager.UpgradeAlreadyScheduled.selector);
+        burnManager.scheduleUpgrade(address(newImpl2));
+    }
+
+    /// @notice R2-S4-F2: after cancel, a new schedule should succeed.
+    function test_scheduleUpgrade_succeedsAfterCancel() public {
+        BurnManager newImpl1 = new BurnManager();
+        BurnManager newImpl2 = new BurnManager();
+        burnManager.scheduleUpgrade(address(newImpl1));
+        burnManager.cancelUpgrade();
+        burnManager.scheduleUpgrade(address(newImpl2)); // should NOT revert
+        assertEq(burnManager.pendingUpgradeImpl(), address(newImpl2));
+    }
+
     // --- RH1: UUPS upgrade execution window tests ---
 
     /// @notice RH1: schedule upgrade, warp past readyAt + UPGRADE_EXECUTION_WINDOW → revert UpgradeExpired

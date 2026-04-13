@@ -40,6 +40,7 @@ interface ITreasury {
     error SignerChangeNotReady(bytes32 key, uint256 readyAt, uint256 now_);
     /// @dev Red-team C2/C5 fix: UUPS upgrade timelock.
     error UpgradeNotScheduled();
+    error UpgradeAlreadyScheduled();
     error UpgradeImplementationMismatch(address expected, address got);
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
     // RH1: upgrade execution window — stale pending upgrades cannot be executed

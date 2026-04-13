@@ -322,6 +322,7 @@ contract FundIsolation is Initializable, UUPSUpgradeable, OwnableUpgradeable, IF
     /// @notice Schedule a new implementation. Red-team C5 (S3-F3) fix.
     function scheduleUpgrade(address newImpl) external onlyOwner {
         if (newImpl == address(0)) revert ZeroAddress();
+        if (pendingUpgradeImpl != address(0)) revert UpgradeAlreadyScheduled();
         pendingUpgradeImpl = newImpl;
         pendingUpgradeReadyAt = block.timestamp + UPGRADE_DELAY;
         emit UpgradeScheduled(newImpl, pendingUpgradeReadyAt);

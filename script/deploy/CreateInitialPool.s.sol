@@ -41,6 +41,8 @@ interface INonfungiblePositionManager {
         returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1);
 
     function refundETH() external payable;
+    /// @dev ERC-721 safeTransferFrom for LP NFT custody transfer
+    function safeTransferFrom(address from, address to, uint256 tokenId) external;
 }
 
 /// @title IWETH9
@@ -220,12 +222,28 @@ contract CreateInitialPool is Script {
         console.log("Used amount0:             ", used0);
         console.log("Used amount1:             ", used1);
 
+        // R2-S5-F6 fix: transfer LP NFT to multisig. The deployer should NOT
+        // retain custody — the multisig must manage liquidity going forward.
+        _transferNftToMultisig(tokenId);
+
         vm.stopBroadcast();
 
         console.log("=== CreateInitialPool Complete ===");
     }
 
     // ============ Helpers ============
+
+    /// @notice R2-S5-F6: transfer LP NFT from deployer to multisig.
+    ///         Reads DEPLOYER_PRIVATE_KEY + MULTISIG_ADDRESS from env to avoid
+    ///         stack-too-deep in run().
+    function _transferNftToMultisig(uint256 tokenId_) internal {
+        address deployer_ = vm.addr(vm.envUint("DEPLOYER_PRIVATE_KEY"));
+        address multisig_ = vm.envAddress("MULTISIG_ADDRESS");
+        INonfungiblePositionManager(POSITION_MANAGER_MAINNET).safeTransferFrom(
+            deployer_, multisig_, tokenId_
+        );
+        console.log("LP NFT transferred to multisig:", multisig_);
+    }
 
     /// @notice Revert if any of the 4 standard fee-tier pools already exist for
     ///         (token0, token1). Red-team S5-F1 fix + H14 / S5-F6 expansion:

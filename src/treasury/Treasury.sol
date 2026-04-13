@@ -463,6 +463,7 @@ contract Treasury is Initializable, UUPSUpgradeable, OwnableUpgradeable, ITreasu
     ///         Must be called >= UPGRADE_DELAY before upgradeToAndCall.
     function scheduleUpgrade(address newImpl) external onlyOwner {
         if (newImpl == address(0)) revert ZeroAddress();
+        if (pendingUpgradeImpl != address(0)) revert UpgradeAlreadyScheduled();
         pendingUpgradeImpl = newImpl;
         pendingUpgradeReadyAt = block.timestamp + UPGRADE_DELAY;
         emit UpgradeScheduled(newImpl, pendingUpgradeReadyAt);

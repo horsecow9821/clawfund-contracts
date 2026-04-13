@@ -160,6 +160,12 @@ contract FounderVestingTest is Test {
         new FounderVesting(address(0), beneficiary, CLIFF, VESTING);
     }
 
+    /// @notice S2-F12: zero vestingDuration must revert to prevent div-by-zero.
+    function test_constructor_revertsZeroVestingDuration() public {
+        vm.expectRevert(IFounderVesting.ZeroVestingDuration.selector);
+        new FounderVesting(address(token), beneficiary, CLIFF, 0);
+    }
+
     function test_releasable_aliasForComputeReleasable() public {
         // During cliff
         assertEq(vesting.releasable(), vesting.computeReleasable());

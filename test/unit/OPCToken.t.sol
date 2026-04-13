@@ -395,6 +395,34 @@ contract OPCTokenTest is Test {
         token.distributeTo(recipients, amounts);
     }
 
+    /// @notice S1-F8 fix: direct transfer to BURN_ADDRESS must update totalBurned
+    ///         and circulatingSupply, same as burn().
+    function test_directTransferToBurnAddress_updatesTotalBurned() public {
+        _distribute();
+        uint256 amount = 500 * 1e18;
+        uint256 circulatingBefore = token.circulatingSupply();
+        uint256 burnedBefore = token.totalBurned();
+
+        vm.prank(alice);
+        token.transfer(Constants.BURN_ADDRESS, amount);
+
+        assertEq(token.totalBurned(), burnedBefore + amount, "totalBurned must increase");
+        assertEq(token.circulatingSupply(), circulatingBefore - amount, "circulatingSupply must decrease");
+    }
+
+    /// @notice S1-F8: burn() function still works correctly (no double-count).
+    function test_burn_noDoubleCount() public {
+        _distribute();
+        uint256 amount = 200 * 1e18;
+        uint256 burnedBefore = token.totalBurned();
+
+        vm.prank(alice);
+        token.burn(amount);
+
+        // totalBurned should be incremented exactly once (in _update), not twice
+        assertEq(token.totalBurned(), burnedBefore + amount, "burn must not double-count");
+    }
+
     /// @notice Red-team M3 / S1-F9: if AirdropVesting is bricked (reverts on
     ///         checkTransfer), OPC transfers still work and emit an event.
     function test_M3_transfer_succeedsIfAirdropVestingBricked() public {

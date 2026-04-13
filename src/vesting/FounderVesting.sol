@@ -25,6 +25,7 @@ contract FounderVesting is IFounderVesting {
     constructor(address _token, address _beneficiary, uint256 _cliffDuration, uint256 _vestingDuration) {
         if (_token == address(0)) revert ZeroAddress();
         if (_beneficiary == address(0)) revert ZeroAddress();
+        if (_vestingDuration == 0) revert ZeroVestingDuration();
 
         token = IERC20(_token);
         beneficiary = _beneficiary;

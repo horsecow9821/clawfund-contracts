@@ -44,6 +44,7 @@ interface IFundIsolation {
     error GovernanceAlreadySet();
     // UUPS upgrade timelock (red-team C2/C5)
     error UpgradeNotScheduled();
+    error UpgradeAlreadyScheduled();
     error UpgradeImplementationMismatch(address expected, address got);
     error UpgradeNotReady(uint256 readyAt, uint256 nowTs);
     // RH1: upgrade execution window — stale pending upgrades cannot be executed

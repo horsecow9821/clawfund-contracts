@@ -2726,7 +2726,9 @@ contract GovernanceTest is Test {
         assertTrue(p.status == IGovernance.ProposalStatus.Cancelled);
     }
 
-    function test_cancelProposal_reverts_afterCommitStart() public {
+    /// @notice S4-F7 updated: cancellation is now allowed during commit phase (until commitEnd).
+    ///         This test verifies cancellation reverts AFTER commitEnd.
+    function test_cancelProposal_reverts_afterCommitEnd() public {
         address[] memory agents = _setupProposalAgents(50, 23400);
 
         // Create ContractUpgrade proposal
@@ -2734,23 +2736,23 @@ contract GovernanceTest is Test {
         vm.prank(agents[0]);
         uint256 proposalId = governance.createProposal(
             IGovernance.ProposalType.ContractUpgrade,
-            "Cancel after commit start",
+            "Cancel after commit end",
             address(governance),
             callData
         );
 
         IGovernance.Proposal memory p = governance.getProposal(proposalId);
 
-        // Warp to commitStart (discussion period ended)
+        // Warp to commitStart and commit a vote to transition status to Active
         vm.warp(p.commitStart);
-
-        // Lazy transition to Active by a commit
-        // H9 fix: commit hash includes voter address
         bytes32 commitHash = keccak256(abi.encodePacked(agents[1], true, keccak256("salt")));
         vm.prank(agents[1]);
         governance.commitProposalVote(proposalId, commitHash);
 
-        // Now try to cancel — should fail since status is Active and block.timestamp >= commitStart
+        // Warp to commitEnd (reveal phase starts)
+        vm.warp(p.commitEnd);
+
+        // Now try to cancel — should fail since status is Active and block.timestamp >= commitEnd
         vm.prank(agents[0]);
         vm.expectRevert(IGovernance.ProposalNotCancellable.selector);
         governance.cancelProposal(proposalId);
@@ -3559,6 +3561,45 @@ contract GovernanceTest is Test {
             address(governance),
             abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("m11_can2")))
         );
+    }
+
+    /// @notice S4-F7: non-upgrade proposals can now be cancelled during commit phase.
+    function test_S4F7_cancelParameterChangeProposalDuringCommit() public {
+        address[] memory agents = _setupProposalAgents(5, 63000);
+
+        // Create a ParameterChange proposal (no Discussion phase)
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Param change test",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("s4f7_target")))
+        );
+
+        // Before the fix, this would revert because commitStart == creation time.
+        // Now it's cancellable until commitEnd.
+        vm.prank(agents[0]);
+        governance.cancelProposal(proposalId);
+    }
+
+    /// @notice S4-F7: proposals cannot be cancelled after reveal phase starts.
+    function test_S4F7_cancelReverts_afterCommitEnd() public {
+        address[] memory agents = _setupProposalAgents(5, 63000);
+
+        vm.prank(agents[0]);
+        uint256 proposalId = governance.createProposal(
+            IGovernance.ProposalType.ParameterChange,
+            "Param change test 2",
+            address(governance),
+            abi.encodeCall(IGovernance.addProposalTarget, (makeAddr("s4f7_target2")))
+        );
+
+        // Warp past commitEnd → should be uncancellable
+        vm.warp(block.timestamp + 3 days + 1);
+
+        vm.prank(agents[0]);
+        vm.expectRevert(IGovernance.ProposalNotCancellable.selector);
+        governance.cancelProposal(proposalId);
     }
 
     // ============ M12: setter whitelist sync Tests (updated for RC2 timelock) ============

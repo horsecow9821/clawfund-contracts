@@ -178,6 +178,7 @@ contract BurnManager is Initializable, UUPSUpgradeable, OwnableUpgradeable, IBur
     ///      72h in advance, giving off-chain monitors time to alert.
     function scheduleUpgrade(address newImpl) external onlyOwner {
         if (newImpl == address(0)) revert ZeroAddress();
+        if (pendingUpgradeImpl != address(0)) revert UpgradeAlreadyScheduled();
         pendingUpgradeImpl = newImpl;
         pendingUpgradeReadyAt = block.timestamp + UPGRADE_DELAY;
         emit UpgradeScheduled(newImpl, pendingUpgradeReadyAt);

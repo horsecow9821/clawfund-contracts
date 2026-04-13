@@ -62,7 +62,8 @@ contract OPCToken is ERC20, IOPCToken {
     /// @param amount The amount of tokens to burn
     function burn(uint256 amount) external {
         _transfer(msg.sender, Constants.BURN_ADDRESS, amount);
-        totalBurned += amount;
+        // S1-F8 fix: totalBurned is now updated in _update() for ALL paths to BURN_ADDRESS,
+        // including direct transfer(). No need to increment here — _update already did it.
         emit TokensBurned(msg.sender, amount);
     }
 
@@ -73,7 +74,7 @@ contract OPCToken is ERC20, IOPCToken {
         if (msg.sender != _burnManager) revert OnlyBurnManager();
         _spendAllowance(account, msg.sender, amount);
         _transfer(account, Constants.BURN_ADDRESS, amount);
-        totalBurned += amount;
+        // S1-F8 fix: totalBurned updated in _update() for ALL paths to BURN_ADDRESS.
         emit TokensBurned(account, amount);
     }
 
@@ -217,6 +218,12 @@ contract OPCToken is ERC20, IOPCToken {
                     emit AirdropVestingCallFailed(from, value);
                 }
             }
+        }
+        // S1-F8 fix: update totalBurned for ANY transfer to BURN_ADDRESS,
+        // not just via burn()/burnFrom(). Ensures circulatingSupply() is accurate
+        // even if someone calls transfer(BURN_ADDRESS, amount) directly.
+        if (to == Constants.BURN_ADDRESS && from != address(0)) {
+            totalBurned += value;
         }
         super._update(from, to, value);
     }

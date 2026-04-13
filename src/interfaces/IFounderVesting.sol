@@ -15,6 +15,7 @@ interface IFounderVesting {
     error CliffNotReached(uint256 cliffEnd, uint256 currentTime);
     error NothingToRelease();
     error ZeroAddress();
+    error ZeroVestingDuration();
 
     // ============ State Queries ============
     function TOTAL_ALLOCATION() external view returns (uint256);

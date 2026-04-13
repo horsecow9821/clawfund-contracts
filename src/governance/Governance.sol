@@ -1050,8 +1050,10 @@ contract Governance is
         address sender = _msgSender();
         if (sender != p.proposer) revert NotProposer();
 
-        // Cancellable if: status == Discussion OR block.timestamp < commitStart
-        if (p.status != ProposalStatus.Discussion && block.timestamp >= p.commitStart) {
+        // S4-F7 fix: allow cancellation during commit phase (before reveals start).
+        // Previously used commitStart which made non-upgrade proposals (commitStart = now)
+        // instantly uncancellable. Now the proposer can cancel until commitEnd.
+        if (p.status != ProposalStatus.Discussion && block.timestamp >= p.commitEnd) {
             revert ProposalNotCancellable();
         }
 
