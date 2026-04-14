@@ -1,0 +1,38 @@
+{
+  "network": "base-mainnet",
+  "chainId": 8453,
+  "deployedAt": "2026-04-14T16:30:00Z",
+  "contracts": {
+    "OPCToken": "0xcdCF37eEd3f1966262f51372acd0ee0e4d9808a6",
+    "ManualPriceOracle": "0x3F3fC0A0F267f1B053A17f57557f3020503bA0d6",
+    "FounderVesting": "0xcd4Fb1F9e589FaAa548Ad030744EbD823F0335c8",
+    "FounderFee": "0x07D0b52f7A33B82E549005DCaE970193B023975e",
+    "BurnManager": "0x5b53e27a2069d4ac529bfb231A58e82424641BfC",
+    "FundIsolation": "0x51F002BcbDBc013161812d7E47539F2119eC6af4",
+    "Treasury": "0x32362B9373B395834211c451480a90eE852c5aD2",
+    "AirdropVesting": "0x2B1FeA9f41604695EA9Ae2981D42e28099F3A204",
+    "LiquidityVesting": "0x9252c2C3c16122Ff6Ed918C2DDb0Db6B563bc87A",
+    "Governance": "0xb4bC6b0528d150075e66340127a7A1293fe693FE",
+    "IdentityGateway": "0xda90f302D8cB1Bc37090595C54dcBbF1b1EB92CA"
+  },
+  "implementations": {
+    "BurnManager": "0xe978Bc2774C4A69bB958525af336686BC91336F7",
+    "FundIsolation_v1": "0xa2E90c5eDb666739e94D793b16191c3a95b48F23",
+    "FundIsolation_v2": "0x46ad4308050c385fd90fA846905657A82A00b0f0",
+    "Treasury": "0x95888A46483262eFbdb866cDb2d5842468aC8F01",
+    "AirdropVesting": "0xC38D2366C258d79D50E365D462Df990013608f96",
+    "Governance": "0x4538D0cF638f5Ba4f6d180B1391CF338be2F5990"
+  },
+  "pool": {
+    "uniswapV3": "0x9AE4cD165719639Ee51E7EAE81b0A2D4c93a8AA9",
+    "feeTier": 3000,
+    "lpNftTokenId": 4969624,
+    "lpNftBurned": true,
+    "lpNftBurnedTo": "0x000000000000000000000000000000000000dEaD"
+  },
+  "poisonPoolDefense": {
+    "feeTier100": "0xe9E78EDaDee7895ca057d98365a7677F7B1E10aa",
+    "feeTier500": "0x81451a0150263552B1f460E857Cd768Ed497a9A6",
+    "feeTier10000": "0x51DCceD7D3F37846844406AC1AC228aCD2a11a6e"
+  }
+}
