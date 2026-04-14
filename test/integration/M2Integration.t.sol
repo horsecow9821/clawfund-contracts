@@ -91,7 +91,7 @@ contract M2Integration is Test {
         priceOracle = new ManualPriceOracle(multisig, Constants.INITIAL_OPC_PRICE, 86_400);
 
         // 3. FounderVesting
-        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 365 days, 365 days);
+        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 180 days, 180 days);
 
         // 4. FounderFee
         founderFee = new FounderFee(address(opcToken), founderHotWallet);
@@ -133,7 +133,7 @@ contract M2Integration is Test {
         }
 
         // 9. LiquidityVesting
-        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 180 days, 365 days);
+        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 90 days, 180 days);
 
         // =====================================================
         // STEP 2: M1 configuration

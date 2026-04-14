@@ -11,9 +11,9 @@ contract LiquidityVestingFuzzTest is Test {
     LiquidityVesting public vesting;
     address public multisig;
 
-    uint256 constant CLIFF = 180 days;
-    uint256 constant VESTING = 365 days;
-    uint256 constant ALLOCATION = 145_000_000 * 1e18;
+    uint256 constant CLIFF = 90 days;
+    uint256 constant VESTING = 180 days;
+    uint256 constant ALLOCATION = 149_500_000 * 1e18;
 
     function setUp() public {
         multisig = makeAddr("multisig");

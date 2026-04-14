@@ -80,14 +80,14 @@ interface IUniswapV3Pool {
 /// @title CreateInitialPool
 /// @notice Creates and seeds the initial Uniswap V3 OPC/WETH pool on Base Mainnet
 /// @dev Configuration:
-///      - 5,000,000 OPC + 0.4 WETH (~$800)
+///      - 500,000 OPC + 0.0445 WETH (~$100)
 ///      - Fee tier 0.3% (3000)
-///      - Initial price target $0.00016/OPC (assuming ETH = $2000)
+///      - Initial price target $0.0002/OPC (assuming ETH = $2248)
 ///      - Full range liquidity (MIN_TICK to MAX_TICK aligned to spacing 60)
-///      Run AFTER DeployM1.s.sol on mainnet. The 5M OPC (LIQUIDITY_SEED_ALLOCATION)
+///      Run AFTER DeployM1.s.sol on mainnet. The 500K OPC (LIQUIDITY_SEED_ALLOCATION)
 ///      are held in FundIsolation's Liquidity_Pool; the multisig manager must
 ///      withdraw them to the deployer wallet before running this script.
-///      The deployer wallet also needs at least 0.41 ETH for WETH wrapping + gas.
+///      The deployer wallet also needs at least 0.05 ETH for WETH wrapping + gas.
 contract CreateInitialPool is Script {
     using SafeERC20 for IERC20;
 
@@ -114,8 +114,8 @@ contract CreateInitialPool is Script {
     uint24 public constant FEE_TIER_500 = 500;    // 0.05%
     uint24 public constant FEE_TIER_1000 = 10000; // 1%
 
-    uint256 public constant OPC_AMOUNT = 5_000_000 * 1e18;
-    uint256 public constant ETH_AMOUNT = 0.4 ether;
+    uint256 public constant OPC_AMOUNT = 500_000 * 1e18;
+    uint256 public constant ETH_AMOUNT = 0.0445 ether;
 
     // ============ Run ============
 
@@ -227,9 +227,9 @@ contract CreateInitialPool is Script {
         console.log("Used amount0:             ", used0);
         console.log("Used amount1:             ", used1);
 
-        // R2-S5-F6 fix: transfer LP NFT to multisig. The deployer should NOT
-        // retain custody — the multisig must manage liquidity going forward.
-        _transferNftToMultisig(tokenId);
+        // Burn LP NFT to dead address for permanent, irrevocable liquidity.
+        // No one (including multisig) can remove or modify this position.
+        _burnLpNft(tokenId);
 
         vm.stopBroadcast();
 
@@ -238,16 +238,13 @@ contract CreateInitialPool is Script {
 
     // ============ Helpers ============
 
-    /// @notice R2-S5-F6: transfer LP NFT from deployer to multisig.
-    ///         Reads DEPLOYER_PRIVATE_KEY + MULTISIG_ADDRESS from env to avoid
-    ///         stack-too-deep in run().
-    function _transferNftToMultisig(uint256 tokenId_) internal {
+    /// @notice Burn LP NFT to dead address for permanent, irrevocable liquidity.
+    function _burnLpNft(uint256 tokenId_) internal {
         address deployer_ = vm.addr(vm.envUint("DEPLOYER_PRIVATE_KEY"));
-        address multisig_ = vm.envAddress("MULTISIG_ADDRESS");
         INonfungiblePositionManager(POSITION_MANAGER_MAINNET).safeTransferFrom(
-            deployer_, multisig_, tokenId_
+            deployer_, 0x000000000000000000000000000000000000dEaD, tokenId_
         );
-        console.log("LP NFT transferred to multisig:", multisig_);
+        console.log("LP NFT burned to dead address (permanent liquidity)");
     }
 
     /// @notice Revert if any of the 4 standard fee-tier pools already exist for

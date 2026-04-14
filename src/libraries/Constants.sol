@@ -12,10 +12,10 @@ library Constants {
     uint256 constant AIRDROP_ALLOCATION = 150_000_000 * 1e18;
     uint256 constant PROMOTION_ALLOCATION = 50_000_000 * 1e18;
     uint256 constant MARKETING_ALLOCATION = 50_000_000 * 1e18;
-    // Initial DEX liquidity: 0.5% (5M OPC) sent to Safe multisig for Uniswap V3 seeding
-    uint256 constant LIQUIDITY_SEED_ALLOCATION = 5_000_000 * 1e18;
-    // Remaining 14.5% (145M OPC) locked in LiquidityVesting (6-month cliff + 12-month linear)
-    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 145_000_000 * 1e18;
+    // Initial DEX liquidity: 0.05% (500K OPC) sent to Safe multisig for Uniswap V3 seeding
+    uint256 constant LIQUIDITY_SEED_ALLOCATION = 500_000 * 1e18;
+    // Remaining 14.95% (149.5M OPC) locked in LiquidityVesting (3-month cliff + 6-month linear)
+    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 149_500_000 * 1e18;
     uint256 constant RESERVE_ALLOCATION = 200_000_000 * 1e18;
 
     // Burn tiers (circulating supply thresholds)
@@ -50,7 +50,7 @@ library Constants {
     uint256 constant MAX_ANNUAL_RELEASE_RATE = 500; // 5% in basis points
 
     // Oracle
-    uint256 constant INITIAL_OPC_PRICE = 1.6e14; // $0.00016 in 18 decimals (matches 5M OPC + $800 ETH initial Uniswap V3 pool)
+    uint256 constant INITIAL_OPC_PRICE = 2e14; // $0.0002 in 18 decimals (matches 500K OPC + $100 ETH initial Uniswap V3 pool)
     uint256 constant MAX_PRICE_DEVIATION = 5000; // 50%
     uint256 constant MAX_WEEKLY_DEVIATION = 20_000; // 200%
 

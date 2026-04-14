@@ -38,9 +38,9 @@ contract M1Verification is Test {
     // ============ Token Constants ============
     uint256 constant TOTAL_SUPPLY = 1_000_000_000e18;
     uint256 constant FOUNDER_ALLOCATION = 100_000_000e18;
-    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 145_000_000e18;
-    uint256 constant FUND_ISOLATION_TOTAL = 755_000_000e18;
-    uint256 constant INITIAL_OPC_PRICE = 16e13; // $0.00016 (current mainnet launch price)
+    uint256 constant LIQUIDITY_VESTING_ALLOCATION = 149_500_000e18;
+    uint256 constant FUND_ISOLATION_TOTAL = 750_500_000e18;
+    uint256 constant INITIAL_OPC_PRICE = 2e14; // $0.0002 (mainnet launch price)
     uint256 constant BURN_RATE_TIER_0 = 1000;
 
     // ============ Pool IDs (keccak256(abi.encodePacked(name))) ============
@@ -56,7 +56,7 @@ contract M1Verification is Test {
     uint256 constant AIRDROP_POOL_BALANCE = 150_000_000e18;
     uint256 constant PROMOTION_POOL_BALANCE = 50_000_000e18;
     uint256 constant MARKETING_POOL_BALANCE = 50_000_000e18;
-    uint256 constant LIQUIDITY_POOL_BALANCE = 5_000_000e18;
+    uint256 constant LIQUIDITY_POOL_BALANCE = 500_000e18;
     uint256 constant RESERVE_POOL_BALANCE = 200_000_000e18;
 
     // ============ Airdrop Tier Constants ============
@@ -130,17 +130,17 @@ contract M1Verification is Test {
     /// @notice Verify LiquidityVesting contract holds 145M OPC tokens
     function test_M1_03_liquidityVestingBalance() public view {
         uint256 balance = opcToken.balanceOf(LIQUIDITY_VESTING);
-        assertEq(balance, LIQUIDITY_VESTING_ALLOCATION, "LiquidityVesting should hold 145M OPC");
+        assertEq(balance, LIQUIDITY_VESTING_ALLOCATION, "LiquidityVesting should hold 149.5M OPC");
     }
 
     // ====================================================================
-    // Test 04: FundIsolation Balance == 755M
+    // Test 04: FundIsolation Balance == 750.5M
     // ====================================================================
 
-    /// @notice Verify FundIsolation contract holds 755M OPC (sum of all 6 funded pools)
+    /// @notice Verify FundIsolation contract holds 750.5M OPC (sum of all 6 funded pools)
     function test_M1_04_fundIsolationBalance() public view {
         uint256 balance = opcToken.balanceOf(FUND_ISOLATION);
-        assertEq(balance, FUND_ISOLATION_TOTAL, "FundIsolation should hold 755M OPC");
+        assertEq(balance, FUND_ISOLATION_TOTAL, "FundIsolation should hold 750.5M OPC");
     }
 
     // ====================================================================
@@ -164,19 +164,18 @@ contract M1Verification is Test {
     }
 
     // ====================================================================
-    // Test 07: FounderVesting Cliff End ~ Deployment + 365 Days
+    // Test 07: FounderVesting Cliff End ~ Deployment + 180 Days
     // ====================================================================
 
-    /// @notice Verify FounderVesting cliff end is approximately 365 days after deployment.
-    ///         Deployment was around March 2026, so cliff end should be around March 2027.
-    ///         We check that cliffEnd is within [startTime + 365 days - 2 days, startTime + 365 days + 2 days].
+    /// @notice Verify FounderVesting cliff end is approximately 180 days after deployment.
+    ///         We check that cliffEnd is within [startTime + 180 days - 2 days, startTime + 180 days + 2 days].
     function test_M1_07_founderVestingCliff() public view {
         uint256 start = founderVesting.startTime();
         uint256 cliff = founderVesting.cliffEnd();
-        uint256 expected = start + 365 days;
+        uint256 expected = start + 180 days;
 
-        assertGt(cliff, expected - TWO_DAYS, "FounderVesting cliffEnd should be >= startTime + 363 days");
-        assertLt(cliff, expected + TWO_DAYS, "FounderVesting cliffEnd should be <= startTime + 367 days");
+        assertGt(cliff, expected - TWO_DAYS, "FounderVesting cliffEnd should be >= startTime + 178 days");
+        assertLt(cliff, expected + TWO_DAYS, "FounderVesting cliffEnd should be <= startTime + 182 days");
     }
 
     // ====================================================================
@@ -266,7 +265,7 @@ contract M1Verification is Test {
         // Verify sum of all pool balances equals FundIsolation total token balance
         uint256 poolSum = TREASURY_POOL_BALANCE + AIRDROP_POOL_BALANCE + PROMOTION_POOL_BALANCE
             + MARKETING_POOL_BALANCE + LIQUIDITY_POOL_BALANCE + RESERVE_POOL_BALANCE;
-        assertEq(poolSum, FUND_ISOLATION_TOTAL, "Sum of pool balances should equal 755M OPC");
+        assertEq(poolSum, FUND_ISOLATION_TOTAL, "Sum of pool balances should equal 750.5M OPC");
     }
 
     // ====================================================================

@@ -79,8 +79,8 @@ contract M1Integration is Test {
         // --- 2. Deploy ManualPriceOracle ---
         priceOracle = new ManualPriceOracle(multisig, Constants.INITIAL_OPC_PRICE, 86_400);
 
-        // --- 3. Deploy FounderVesting (1y cliff + 1y linear) ---
-        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 365 days, 365 days);
+        // --- 3. Deploy FounderVesting (6m cliff + 6m linear) ---
+        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 180 days, 180 days);
 
         // --- 4. Deploy FounderFee ---
         founderFee = new FounderFee(address(opcToken), founderHotWallet);
@@ -121,8 +121,8 @@ contract M1Integration is Test {
             airdropVesting = AirdropVesting(address(proxy));
         }
 
-        // --- 9. Deploy LiquidityVesting (immutable, 6m cliff + 12m linear) ---
-        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 180 days, 365 days);
+        // --- 9. Deploy LiquidityVesting (immutable, 3m cliff + 6m linear) ---
+        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 90 days, 180 days);
 
         // --- 10. Configure OPCToken ---
         opcToken.setBurnManager(address(burnManager));
@@ -404,8 +404,8 @@ contract M1Integration is Test {
         uint256 releasable = founderVesting.computeReleasable();
         assertEq(releasable, 0, "At cliff end exactly, nothing vested in linear period");
 
-        // Warp halfway through the vesting period (6 months after cliff)
-        uint256 halfVesting = founderVesting.cliffEnd() + 182.5 days;
+        // Warp halfway through the vesting period (3 months after cliff)
+        uint256 halfVesting = founderVesting.cliffEnd() + 90 days;
         vm.warp(halfVesting);
 
         releasable = founderVesting.computeReleasable();
@@ -552,8 +552,8 @@ contract M1Integration is Test {
         uint256 airdropBalance = fundIsolation.getPoolBalance(AIRDROP_POOL_ID);
 
         // Give alice tokens from all available pools so she has enough to burn through all tiers.
-        // Total from pools: 200+50+50+5+300+150 = 755M
-        // Also FounderVesting(100M) + LiquidityVesting(145M) = 245M locked, total circ = 1B
+        // Total from pools: 200+50+50+0.5+300+150 = 750.5M
+        // Also FounderVesting(100M) + LiquidityVesting(149.5M) = 249.5M locked, total circ = 1B
         // Alice needs to burn ~800M to reach Tier 4 (circ < 200M).
         // She has 765M which is enough.
 

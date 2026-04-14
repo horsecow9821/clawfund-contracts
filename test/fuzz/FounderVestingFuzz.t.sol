@@ -11,8 +11,8 @@ contract FounderVestingFuzzTest is Test {
     FounderVesting public vesting;
     address public beneficiary;
 
-    uint256 constant CLIFF = 365 days;
-    uint256 constant VESTING = 365 days;
+    uint256 constant CLIFF = 180 days;
+    uint256 constant VESTING = 180 days;
     uint256 constant ALLOCATION = 100_000_000 * 1e18;
 
     function setUp() public {

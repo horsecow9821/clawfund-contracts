@@ -89,7 +89,7 @@ contract DeployM1 is Script {
         console.log("ManualPriceOracle:  ", address(priceOracle));
 
         // 3. FounderVesting
-        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 365 days, 365 days);
+        founderVesting = new FounderVesting(address(opcToken), founderColdWallet, 180 days, 180 days);
         console.log("FounderVesting:     ", address(founderVesting));
 
         // 4. FounderFee
@@ -117,7 +117,7 @@ contract DeployM1 is Script {
         _deployAirdropVesting(multisig);
 
         // 9. LiquidityVesting
-        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 180 days, 365 days);
+        liquidityVesting = new LiquidityVesting(address(opcToken), multisig, 90 days, 180 days);
         console.log("LiquidityVesting:   ", address(liquidityVesting));
     }
 
@@ -188,8 +188,8 @@ contract DeployM1 is Script {
     function _distribute(address deployer) internal {
         // 12. Distribute 1B OPC:
         //   FounderVesting:   100M
-        //   deployer (pools): 755M  (300+150+50+50+5+200)
-        //   LiquidityVesting: 145M
+        //   deployer (pools): 750.5M  (300+150+50+50+0.5+200)
+        //   LiquidityVesting: 149.5M
         //   Total:           1000M  ✓
         address[] memory recipients = new address[](3);
         uint256[] memory amounts = new uint256[](3);
@@ -209,8 +209,8 @@ contract DeployM1 is Script {
         opcToken.distributeTo(recipients, amounts);
         console.log("OPCToken: 1B OPC distributed");
         console.log("  FounderVesting:    100M");
-        console.log("  Deployer (pools):  755M");
-        console.log("  LiquidityVesting:  145M");
+        console.log("  Deployer (pools):  750.5M");
+        console.log("  LiquidityVesting:  149.5M");
     }
 
     // ============ Pool Registration ============
